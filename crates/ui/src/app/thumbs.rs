@@ -390,7 +390,7 @@ impl App {
             .on_middle_press(Message::MiddleClick(side, index))
             .on_right_press(Message::RightPress(side, index));
         if self.dragging() {
-            area = area.on_enter(Message::Hover(side, index));
+            area = area.on_enter(Message::Hover(side, index)).on_exit(Message::HoverRowEnd(side, index));
         }
         area.into()
     }

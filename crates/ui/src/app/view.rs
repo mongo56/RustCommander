@@ -823,6 +823,10 @@ impl App {
         if self.dragging() || self.sweep.is_some() {
             area = area.on_enter(Message::Hover(side, index));
         }
+        // Off the last row into the empty space below: drop into the panel's folder, not that row.
+        if self.dragging() {
+            area = area.on_exit(Message::HoverRowEnd(side, index));
+        }
         area.into()
     }
 

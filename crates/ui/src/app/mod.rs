@@ -552,6 +552,8 @@ pub enum Message {
     ContextDone(usize, Result<MenuAction, String>, Option<PathBuf>, Option<MenuSnap>),
     Hover(usize, usize),
     HoverEnd(usize),
+    /// The mouse left that row (side, index) during a drag.
+    HoverRowEnd(usize, usize),
     MouseMoved(Point),
     /// Press on the divider between the panels / double click on it.
     SplitPress,
@@ -1157,6 +1159,12 @@ impl App {
             Message::Hover(side, index) => {
                 self.hover = Some((side, index));
                 self.sweep_to(side, index);
+            }
+            // Only that row's hover: the next row's enter may come first.
+            Message::HoverRowEnd(side, index) => {
+                if self.hover == Some((side, index)) {
+                    self.hover = None;
+                }
             }
             Message::HoverEnd(side) => {
                 if self.hover.is_some_and(|(s, _)| s == side) {
