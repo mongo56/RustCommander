@@ -607,6 +607,8 @@ impl TermSession {
             escape_args: true,
         };
         let pty = tty::new(&options, m.window_size(cols, lines), id)?;
+        // The new console host (started by `tty::new`) at our priority.
+        std::thread::spawn(rc_platform::raise_console_hosts);
         #[cfg(windows)]
         let pid = pty.child_watcher().pid().map(|p| p.get());
         #[cfg(not(windows))]

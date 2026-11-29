@@ -52,6 +52,69 @@ pub fn foreground_child(pid: u32) -> Option<String> {
     }
 }
 
+/// Set once `raise_own_priority` raised this process: console hosts follow.
+static RAISED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs this process at above-normal priority, so the UI keeps up while
+/// builds or a local model load every core. Leaves a priority the user set
+/// (anything but normal) alone. Programs we start still get normal priority:
+/// Windows passes the parent's class on only when it is idle or below normal.
+/// Windows only; elsewhere does nothing.
+pub fn raise_own_priority() {
+    #[cfg(windows)]
+    {
+        if imp::raise(std::process::id()) {
+            RAISED.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+/// Raises the console hosts (`OpenConsole.exe` / `conhost.exe`) this process
+/// started for its terminals to above-normal priority too, as every byte a
+/// shell prints passes through them. Only after `raise_own_priority` did
+/// its job. The shells they start still get normal priority (see there).
+pub fn raise_console_hosts() {
+    #[cfg(windows)]
+    {
+        if !RAISED.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        let me = std::process::id();
+        let Some(mut procs) = imp::processes() else { return };
+        for p in procs.iter_mut().filter(|p| p.parent == me) {
+            p.created = imp::created(p.pid);
+        }
+        for pid in own_console_hosts(&procs, me, imp::created(me)) {
+            imp::raise(pid);
+        }
+    }
+}
+
+/// The system's memory and this process's handles, for the error log:
+/// what runs out when a busy system makes shell calls fail. Empty where
+/// unknown (and on other platforms).
+pub fn resource_note() -> String {
+    #[cfg(windows)]
+    {
+        imp::resources()
+    }
+    #[cfg(not(windows))]
+    {
+        String::new()
+    }
+}
+
+/// The console hosts among `procs` that process `me` (created at `since`)
+/// started. One created before us has an old parent whose id was reused.
+fn own_console_hosts(procs: &[Proc], me: u32, since: u64) -> Vec<u32> {
+    procs
+        .iter()
+        .filter(|p| p.parent == me && p.pid != me && p.created != 0 && p.created >= since)
+        .filter(|p| CONSOLE_HOSTS.contains(&p.exe.to_ascii_lowercase().as_str()))
+        .map(|p| p.pid)
+        .collect()
+}
+
 /// A process of a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Proc {
@@ -134,6 +197,60 @@ mod imp {
             }
             Some(procs)
         }
+    }
+
+    /// Moves process `pid` from normal to above-normal priority; true when
+    /// it is above normal now (false when it can't be opened or had another
+    /// class, which is kept).
+    pub(super) fn raise(pid: u32) -> bool {
+        use windows::Win32::System::Threading::{
+            GetPriorityClass, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+            PROCESS_SET_INFORMATION,
+        };
+        // SAFETY: plain Win32 calls; the handle is closed by `Owned`.
+        unsafe {
+            let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION;
+            let Ok(h) = OpenProcess(access, false, pid) else { return false };
+            let h = Owned(h);
+            match GetPriorityClass(h.0) {
+                c if c == ABOVE_NORMAL_PRIORITY_CLASS.0 => true,
+                c if c == NORMAL_PRIORITY_CLASS.0 => SetPriorityClass(h.0, ABOVE_NORMAL_PRIORITY_CLASS).is_ok(),
+                _ => false,
+            }
+        }
+    }
+
+    /// See `resource_note`: e.g. "RAM 3.1 of 31.9 GB free, commit 40.2 of
+    /// 45.0 GB, handles 835, GDI 55, USER 50".
+    pub(super) fn resources() -> String {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, GetGuiResources, GetProcessHandleCount, GR_GDIOBJECTS, GR_USEROBJECTS,
+        };
+        const GB: f64 = (1u64 << 30) as f64;
+        let mut parts = Vec::new();
+        // SAFETY: plain Win32 calls with valid out pointers; the pseudo
+        // handle of the current process needs no closing.
+        unsafe {
+            let mut mem = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            if GlobalMemoryStatusEx(&mut mem).is_ok() {
+                parts.push(format!(
+                    "RAM {:.1} of {:.1} GB free, commit {:.1} of {:.1} GB",
+                    mem.ullAvailPhys as f64 / GB,
+                    mem.ullTotalPhys as f64 / GB,
+                    (mem.ullTotalPageFile - mem.ullAvailPageFile) as f64 / GB,
+                    mem.ullTotalPageFile as f64 / GB,
+                ));
+            }
+            let me = GetCurrentProcess();
+            let mut handles = 0u32;
+            if GetProcessHandleCount(me, &mut handles).is_ok() {
+                parts.push(format!("handles {handles}"));
+            }
+            parts.push(format!("GDI {}", GetGuiResources(me, GR_GDIOBJECTS)));
+            parts.push(format!("USER {}", GetGuiResources(me, GR_USEROBJECTS)));
+        }
+        parts.join(", ")
     }
 
     /// Creation time of process `pid`, 0 if unknown.
@@ -259,6 +376,23 @@ mod tests {
         let deeper = [p(10, 1, "cmd.exe", 100), p(12, 10, "cmd.exe", 110), p(13, 12, "node.exe", 111)];
         assert_eq!(newest_descendant(&deeper, 10).as_deref(), Some("node"));
         assert_eq!(newest_descendant(&deeper, 99), None);
+    }
+
+    #[test]
+    fn own_console_hosts_only() {
+        let procs = [
+            p(10, 1, "rustcommander.exe", 100),
+            p(11, 10, "OpenConsole.exe", 150),
+            p(12, 11, "pwsh.exe", 160),
+            p(13, 10, "conhost.exe", 200),
+            // Started by an earlier process with our id.
+            p(14, 10, "conhost.exe", 50),
+            // Not a console host, or not ours, or its time unknown.
+            p(15, 10, "notepad.exe", 300),
+            p(16, 12, "OpenConsole.exe", 300),
+            p(17, 10, "OpenConsole.exe", 0),
+        ];
+        assert_eq!(own_console_hosts(&procs, 10, 100), [11, 13]);
     }
 
     #[test]

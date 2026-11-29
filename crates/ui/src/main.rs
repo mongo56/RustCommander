@@ -4,6 +4,7 @@
 mod app;
 mod config;
 mod editor;
+mod error_log;
 mod follow;
 mod terminal;
 mod icon;
@@ -81,8 +82,13 @@ fn main() -> iced::Result {
     // The renderer is picked when iced starts: set it before that, and
     // before other threads run. GPU (wgpu) unless config.toml asks for
     // software rendering (a missing or broken file means GPU); a user-set ICED_BACKEND wins.
-    if std::env::var_os("ICED_BACKEND").is_none() && config::load().is_ok_and(|c| c.software_rendering) {
+    let loaded = config::load();
+    if std::env::var_os("ICED_BACKEND").is_none() && loaded.as_ref().is_ok_and(|c| c.software_rendering) {
         std::env::set_var("ICED_BACKEND", "tiny-skia");
+    }
+    // Before iced's threads start (a missing or broken file means on).
+    if loaded.as_ref().map_or(true, |c| c.raise_priority) {
+        rc_platform::raise_own_priority();
     }
     // iced tries the listed backends in order: the first is the one used.
     let software = std::env::var("ICED_BACKEND").is_ok_and(|v| v.split(',').find(|b| !b.is_empty()) == Some("tiny-skia"));

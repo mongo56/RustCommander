@@ -952,7 +952,14 @@ impl App {
         };
         let mark = self.note_mark();
         let focused_term = self.focused_term();
+        let status = self.status.clone();
         let task = self.handle(message);
+        // A new error in the status line goes to errors.log too.
+        if let Some((text, Tone::Error)) = &self.status {
+            if self.status != status {
+                crate::error_log::record(text);
+            }
+        }
         if self.focused_term() != focused_term {
             self.sync_term_focus();
         }

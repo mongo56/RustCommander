@@ -21,7 +21,7 @@ pub use editors::{detect_editors, pick_program, FoundEditor};
 pub use fileid::{file_id, read_dir_ids, DirItem, DirRead};
 pub use flash::flash_taskbar;
 pub use netuse::{connect_share, is_logon_code, share_error, share_root, ShareError};
-pub use process_info::{foreground_child, process_cwd};
+pub use process_info::{foreground_child, process_cwd, raise_console_hosts, raise_own_priority, resource_note};
 pub use rename::rename_no_replace;
 pub use shares::{shares, Share};
 pub use terminals::{detect_terminals, find_pwsh, FoundTerminal};

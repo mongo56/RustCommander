@@ -54,6 +54,11 @@ pub struct Config {
     /// (wgpu): the window opens much sooner. Off unless set to true. Read
     /// once at startup.
     pub software_rendering: bool,
+    /// Run RustCommander (and its terminals' console hosts) at above-normal
+    /// priority, so the UI stays responsive while builds or other heavy work
+    /// load the CPU. Programs started from it still get normal priority. On
+    /// unless set to false. Read once at startup.
+    pub raise_priority: bool,
     /// The built-in terminal's cursor blinks (unless a program asks for a
     /// steady one).
     pub terminal_cursor_blink: bool,
@@ -162,6 +167,7 @@ impl Default for Config {
             hotlist_tree: false,
             check_updates_at_startup: false,
             software_rendering: false,
+            raise_priority: true,
             terminal_cursor_blink: true,
             terminal_font: String::new(),
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
@@ -629,6 +635,12 @@ fn template(editor: &str, compare: CompareState) -> String {
          # wgpu) overrides it.\n\
          software_rendering = false\n\
          \n\
+         # Run RustCommander and its terminals' console hosts at above-normal\n\
+         # priority, so scrolling and typing stay smooth while a build or a local\n\
+         # model loads the CPU. Programs started from it still run at normal\n\
+         # priority. Applies at the next start.\n\
+         raise_priority = true\n\
+         \n\
          # Size of the pictures in the thumbnail view (Ctrl+Shift+F5), in pixels\n\
          # (32-512).\n\
          thumbnail_size = 128\n\
@@ -815,6 +827,9 @@ key = \"F7\"
         assert!(!parse("").unwrap().software_rendering, "off when the key is missing");
         let on = apply(&out, &[Edit::Flag("software_rendering", true)]).unwrap();
         assert!(parse(&on).unwrap().software_rendering);
+        assert!(parse(&template("", CompareState::default())).unwrap().raise_priority);
+        assert!(parse("").unwrap().raise_priority, "on when the key is missing");
+        assert!(!parse("raise_priority = false").unwrap().raise_priority);
         assert_eq!(config.keys["Ctrl+Shift+F5"], "cm_RenMov");
         assert_eq!(config.colors["Accent"], "#00ff00");
         assert_eq!(config.colors["bg"], "#000000");
