@@ -325,12 +325,14 @@ pub struct Leaf {
 pub struct Doc {
     pub blocks: Vec<Block>,
     pub leaves: Vec<Leaf>,
+    /// Leaf ranges (start, end exclusive) of the blocks with a copy button: code blocks and quotes.
+    pub copyable: Vec<(usize, usize)>,
 }
 
 pub(super) fn parse_doc(src: &str) -> Doc {
     let blocks = parse(src);
-    let leaves = leaves(&blocks);
-    Doc { blocks, leaves }
+    let (leaves, copyable) = leaves_and_ranges(&blocks);
+    Doc { blocks, leaves, copyable }
 }
 
 fn plain(inlines: &[Inline]) -> String {
@@ -340,6 +342,8 @@ fn plain(inlines: &[Inline]) -> String {
 #[derive(Default)]
 struct Flat {
     out: Vec<Leaf>,
+    /// Leaf ranges of code blocks and quotes.
+    ranges: Vec<(usize, usize)>,
     groups: usize,
     /// List marker for the next leaf (the first of a list item).
     marker: Option<String>,
@@ -364,8 +368,18 @@ impl Flat {
         for b in blocks {
             match b {
                 Block::Paragraph(s) | Block::Heading(_, s) => self.push(Kind::Text, vec![plain(s)], depth, group),
-                Block::Code(t) | Block::Html(t) => self.push(Kind::Code, vec![t.clone()], depth, group),
-                Block::Quote(inner) => self.blocks(inner, depth, group),
+                Block::Code(t) => {
+                    self.ranges.push((self.out.len(), self.out.len() + 1));
+                    self.push(Kind::Code, vec![t.clone()], depth, group);
+                }
+                Block::Html(t) => self.push(Kind::Code, vec![t.clone()], depth, group),
+                Block::Quote(inner) => {
+                    let start = self.out.len();
+                    self.blocks(inner, depth, group);
+                    if self.out.len() > start {
+                        self.ranges.push((start, self.out.len()));
+                    }
+                }
                 Block::List { start, items } => {
                     let group = Some(group.unwrap_or_else(|| self.group()));
                     for (k, item) in items.iter().enumerate() {
@@ -395,10 +409,22 @@ impl Flat {
 }
 
 /// The selectable leaves of `blocks`, in document order.
+#[cfg(test)]
 pub(super) fn leaves(blocks: &[Block]) -> Vec<Leaf> {
+    leaves_and_ranges(blocks).0
+}
+
+/// The leaves, and the leaf ranges of the code blocks and quotes (copy buttons).
+fn leaves_and_ranges(blocks: &[Block]) -> (Vec<Leaf>, Vec<(usize, usize)>) {
     let mut flat = Flat::default();
     flat.blocks(blocks, 0, None);
-    flat.out
+    (flat.out, flat.ranges)
+}
+
+/// `hover` if it is a leaf of one of the `ranges` (a block with a copy
+/// button): the part of the hover the view depends on.
+pub(super) fn copy_hover(ranges: &[(usize, usize)], hover: Option<usize>) -> Option<usize> {
+    hover.filter(|h| ranges.iter().any(|&(a, b)| a <= *h && *h < b))
 }
 
 /// A find match: in leaf `leaf`, its piece `piece` (a table cell, else 0),
@@ -580,6 +606,10 @@ pub(super) struct Marks<'a> {
     pub sel: Option<(usize, usize)>,
     pub hits: &'a [Hit],
     pub current: Option<usize>,
+    /// The leaf under the pointer: the code blocks and quotes holding it show a copy button.
+    pub hover: Option<usize>,
+    /// First leaf of the block just copied (its button shows a check).
+    pub copied: Option<usize>,
 }
 
 /// A find match in a piece: bytes `start..end`, and whether it is the current one.
@@ -758,6 +788,46 @@ impl Ctx<'_> {
             .into()
     }
 
+    /// `content` (the block of leaves `a..b`) with a copy button in its
+    /// top-right corner while the pointer is over one of its leaves.
+    fn with_copy(&self, a: usize, b: usize, content: Element<'static, Message>) -> Element<'static, Message> {
+        if !self.marks.hover.is_some_and(|h| a <= h && h < b) {
+            return content;
+        }
+        let c = &self.c;
+        let done = self.marks.copied == Some(a);
+        let (bg, border) = (c.panel, c.border);
+        // Drawn from boxes: the UI font has no copy glyph (it showed as a missing-glyph box).
+        let icon: Element<'static, Message> = if done {
+            text("Copied").size(12).font(BODY).color(c.accent).into()
+        } else {
+            let sheet = |fill: Option<iced::Color>, color: iced::Color| {
+                container(Space::new(Length::Fixed(8.0), Length::Fixed(9.0))).style(move |_| container::Style {
+                    background: fill.map(Into::into),
+                    border: Border { color, width: 1.5, radius: 1.5.into() },
+                    ..container::Style::default()
+                })
+            };
+            let front = container(sheet(Some(bg), c.muted)).padding(iced::Padding { top: 4.0, left: 4.0, ..Default::default() });
+            stack![sheet(None, c.muted), front].into()
+        };
+        let button = mouse_area(
+            container(icon)
+                .center_x(Length::Shrink)
+                .center_y(Length::Fixed(22.0))
+                .padding([0, 7])
+                .style(move |_| container::Style {
+                    background: Some(bg.into()),
+                    border: Border { color: border, width: 1.0, radius: 4.0.into() },
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(Message::Viewer(ViewerMsg::MdCopyBlock(a, b)))
+        .interaction(iced::mouse::Interaction::Pointer);
+        let corner = container(button).width(Length::Fill).align_x(Horizontal::Right).padding(6);
+        stack![content, corner].width(Length::Fill).into()
+    }
+
     /// `color` is the text colour (muted inside quotes); `depth` the list
     /// nesting. Numbers the leaves in the order of `leaves`.
     fn block(&self, b: &Block, depth: usize, color: iced::Color) -> Element<'static, Message> {
@@ -789,21 +859,24 @@ impl Ctx<'_> {
                         border: Border { color: border, width: 1.0, radius: 4.0.into() },
                         ..container::Style::default()
                     });
-                self.leaf(i, content.into(), false)
+                let leaf = self.leaf(i, content.into(), false);
+                self.with_copy(i, i + 1, leaf)
             }
             Block::Html(html) => {
                 let i = self.take();
                 self.leaf(i, mono(html, c.muted, c, &self.marks(i, 0)), true)
             }
             Block::Quote(inner) => {
+                let first = self.next.get();
                 let content = Column::with_children(inner.iter().map(|b| self.block(b, depth, c.muted))).spacing(10);
+                let last = self.next.get();
                 // The bar is a layer, so it gets the quote's height.
-                stack![
+                let quote = stack![
                     container(content).padding(Padding { left: 18.0, ..Padding::ZERO }).width(Length::Fill),
                     container(Space::with_width(4)).width(4).height(Length::Fill).style(filled(c.border)),
                 ]
-                .width(Length::Fill)
-                .into()
+                .width(Length::Fill);
+                self.with_copy(first, last, quote.into())
             }
             Block::List { start, items } => {
                 let digits = start.map_or(0, |s| (s + items.len() as u64).to_string().len());
@@ -1013,6 +1086,19 @@ mod tests {
         assert_ne!(l[4].group, l[5].group);
         assert_eq!(l[8].group, l[9].group);
         assert_eq!(l[0].group, None);
+    }
+
+    #[test]
+    fn copy_ranges_cover_code_and_quotes() {
+        let doc = parse_doc("para\n\n> quoted\n>\n> more\n\n```\nfn a() {}\n```\n");
+        assert_eq!(doc.copyable, vec![(1, 3), (3, 4)]);
+        // A code block copies as its code, without fences.
+        let (a, b) = doc.copyable[1];
+        assert_eq!(copy_text(&doc.leaves[a..b]), "fn a() {}");
+        let (a, b) = doc.copyable[0];
+        assert_eq!(copy_text(&doc.leaves[a..b]), "quoted\n\nmore");
+        assert_eq!(copy_hover(&doc.copyable, Some(0)), None);
+        assert_eq!(copy_hover(&doc.copyable, Some(2)), Some(2));
     }
 
     #[test]

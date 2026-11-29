@@ -388,7 +388,7 @@ impl App {
             .into(),
             Preview::Markdown(_, md) => {
                 let key = (Arc::as_ptr(md) as usize, markdown::theme_key());
-                let marks = || markdown::Marks { sel: None, hits: &[], current: None };
+                let marks = || markdown::Marks::default();
                 scrolled(lazy(key, move |_| markdown::view(&md.blocks, marks())).into())
             }
             Preview::Folder { dirs, files, size } => {

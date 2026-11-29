@@ -128,6 +128,10 @@ pub enum ViewerMsg {
     /// The pointer entered / left a block (leaf) of rendered Markdown.
     MdEnter(usize),
     MdExit(usize),
+    /// The copy button of a code block or quote (leaves `a..b`) was clicked.
+    MdCopyBlock(usize, usize),
+    /// The copied mark of the button fades (for the copy number).
+    MdCopiedOff(u64),
     /// Where the current find match's block of rendered Markdown is (for the load `seq`).
     MdLocated(u64, Option<markdown::Located>),
 }
@@ -155,6 +159,11 @@ struct MdState {
     hit: Option<usize>,
     /// Bumped when `hits` change (part of the view's cache key).
     generation: u64,
+    /// First leaf of the block copied by its button (shown as a check), and a counter for its timer.
+    copied: Option<usize>,
+    copy_gen: u64,
+    /// A copy button took the left press that is about to reach `viewer_press`.
+    skip_press: bool,
 }
 
 #[derive(Debug)]
@@ -361,6 +370,12 @@ impl App {
             ViewerMsg::MdExit(leaf) => {
                 if let Some(v) = self.screen.viewer_mut().filter(|v| v.mds.hover == Some(leaf)) {
                     v.mds.hover = None;
+                }
+            }
+            ViewerMsg::MdCopyBlock(a, b) => return self.viewer_md_copy_block(a, b),
+            ViewerMsg::MdCopiedOff(n) => {
+                if let Some(v) = self.screen.viewer_mut().filter(|v| v.mds.copy_gen == n) {
+                    v.mds.copied = None;
                 }
             }
             ViewerMsg::MdLocated(seq, at) => return self.viewer_md_located(seq, at),
@@ -596,6 +611,24 @@ impl App {
         let n = b + 1 - a;
         v.note = Some((format!("Copied {n} block{}", if n == 1 { "" } else { "s" }), Tone::Info));
         iced::clipboard::write(markdown::copy_text(&md.leaves[a..=b]))
+    }
+
+    /// The copy button of a code block or quote: copies the block's text.
+    fn viewer_md_copy_block(&mut self, a: usize, b: usize) -> Task<Message> {
+        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(md) = v.md.clone() else { return Task::none() };
+        let Some(leaves) = md.leaves.get(a..b.min(md.leaves.len())).filter(|l| !l.is_empty()) else {
+            return Task::none();
+        };
+        let code = matches!(leaves[0].kind, markdown::Kind::Code);
+        v.note = Some((format!("Copied {}", if code { "code block" } else { "quote" }), Tone::Info));
+        // The press that clicked the button must not start a selection.
+        v.mds.skip_press = true;
+        v.mds.copied = Some(a);
+        v.mds.copy_gen += 1;
+        let n = v.mds.copy_gen;
+        let copy = iced::clipboard::write(markdown::copy_text(leaves));
+        Task::batch([copy, delayed(Duration::from_millis(1500), Message::Viewer(ViewerMsg::MdCopiedOff(n)))])
     }
 
     /// A clicked Markdown link: web links open in the browser, relative
@@ -874,6 +907,9 @@ impl App {
             // Not over the body, or on the scrollbar.
             let Some(p) = v.pointer.filter(|p| p.x < view.width - IMAGE_BAR) else { return };
             let m = &mut v.mds;
+            if std::mem::take(&mut m.skip_press) {
+                return;
+            }
             match (shift, m.hover) {
                 // Shift+click extends the selection (or selects that block).
                 (true, Some(head)) => {
@@ -912,6 +948,7 @@ impl App {
     /// Left button released anywhere: the drag ends; a plain click leaves no selection.
     pub(super) fn viewer_release(&mut self) {
         if let Some(v) = self.screen.viewer_mut() {
+            v.mds.skip_press = false;
             // A plain click in rendered Markdown clears the selection (a
             // link under it opens through its own message).
             if v.mds.press.take().is_some_and(|p| !p.dragged) {
@@ -1614,8 +1651,9 @@ fn markdown_body(v: &Viewer) -> Element<'_, Message> {
     let m = &v.mds;
     // Rebuilt only when what it shows changes: not on pointer moves.
     let sel = m.sel.map(|(a, b)| (a.min(b), a.max(b)));
-    let key = (v.seq, Arc::as_ptr(md) as usize, markdown::theme_key(), sel, m.generation, m.hit);
-    let marks = markdown::Marks { sel, hits: &m.hits, current: m.hit };
+    let hover = markdown::copy_hover(&md.copyable, m.hover);
+    let key = (v.seq, Arc::as_ptr(md) as usize, markdown::theme_key(), sel, m.generation, m.hit, hover, m.copied);
+    let marks = markdown::Marks { sel, hits: &m.hits, current: m.hit, hover, copied: m.copied };
     scrollable::Scrollable::new(lazy(key, move |_| markdown::view(&md.blocks, marks)))
         .id(markdown_scroll_id())
         .direction(Direction::Vertical(scrollbar::bar()))
