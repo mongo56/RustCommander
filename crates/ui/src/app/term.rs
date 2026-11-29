@@ -3692,7 +3692,9 @@ impl App {
             if let Some(tip) = tip {
                 line = tooltip(
                     line,
-                    container(text(tip).size(12)).padding([3, 8]).max_width(420).style(theme::drag_label),
+                    // Advanced: fonts fall back (Segoe UI Symbol), so a title's
+                    // icons (Claude Code's ✳ and braille spinner) show.
+                    container(text(tip).size(12).shaping(iced::widget::text::Shaping::Advanced)).padding([3, 8]).max_width(420).style(theme::drag_label),
                     tooltip::Position::Left,
                 )
                 .into();
