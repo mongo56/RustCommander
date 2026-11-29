@@ -130,6 +130,14 @@ pub enum ViewerMsg {
     /// The pointer entered / left a block (leaf) of rendered Markdown.
     MdEnter(usize),
     MdExit(usize),
+    /// The left button went down on the text of rendered Markdown, at a
+    /// place; `true`: on the gutter left of the block (selects it whole).
+    /// Comes before the `Press` of the same click.
+    MdTextPress(markdown::Pos, bool),
+    /// While the left button is down, the pointer is over another place of the text.
+    MdTextDrag(markdown::Pos),
+    /// A drag selection at the top or bottom edge of the view scrolls on (for the tick number).
+    MdAutoScroll(u64),
     /// The copy button of a code block or quote (leaves `a..b`) was clicked.
     MdCopyBlock(usize, usize),
     /// The copied mark of the button fades (for the copy number).
@@ -147,23 +155,39 @@ pub enum ViewerMsg {
     MdTocTops(u64, Option<usize>, Option<markdown::Tops>),
 }
 
-/// A left press in rendered Markdown: where (body position), the block it
-/// was on, and whether it has moved (a drag, not a click).
+/// A left press in rendered Markdown: the range of `unit` it was on (the
+/// text it selects, which a drag extends from), and whether it keeps the
+/// selection on release (it dragged, or selected a word or block; a plain
+/// click clears it).
 #[derive(Debug, Clone, Copy)]
 struct MdPress {
-    at: Point,
-    anchor: Option<usize>,
+    anchor: Option<(markdown::Pos, markdown::Pos)>,
+    unit: markdown::Unit,
     dragged: bool,
 }
+
+/// Height of the bands at the top and bottom of the rendered Markdown
+/// where a selection drag scrolls the view, and how often it does.
+const MD_EDGE: f32 = 28.0;
+const MD_EDGE_TICK: Duration = Duration::from_millis(40);
 
 /// Selection and find state of the rendered Markdown view; reset per file.
 #[derive(Debug, Default)]
 struct MdState {
-    /// Selected blocks (leaves): anchor and head, either way round.
-    sel: Option<(usize, usize)>,
+    /// The selection: anchor and head, either way round (empty when equal).
+    sel: Option<(markdown::Pos, markdown::Pos)>,
     /// The block under the pointer.
     hover: Option<usize>,
     press: Option<MdPress>,
+    /// The text place a left press is on (from `MdTextPress`), until its `Press`.
+    pressed_at: Option<(markdown::Pos, bool)>,
+    /// The last click, for double and triple clicks.
+    click: Option<iced::advanced::mouse::Click>,
+    /// During a selection drag at an edge of the view: the scroll direction
+    /// and speed (pixels per tick, up < 0), and the number of the pending tick.
+    edge: f32,
+    edge_tick: Option<u64>,
+    edge_gen: u64,
     /// All matches of `found` (query, case sensitivity), and the current one.
     hits: Vec<markdown::Hit>,
     found: Option<(String, bool)>,
@@ -379,7 +403,7 @@ impl App {
             ViewerMsg::Wheel(lines) => self.viewer_wheel(lines),
             ViewerMsg::Seek(at) => self.viewer_seek(at),
             ViewerMsg::Panned(offset) => self.viewer_panned(offset),
-            ViewerMsg::Pointer(at) => self.viewer_pointer(at),
+            ViewerMsg::Pointer(at) => return self.viewer_pointer(at),
             ViewerMsg::ZoomWheel(lines) => return self.viewer_zoom_wheel(lines),
             ViewerMsg::Search(text) => self.viewer_search_input(text),
             ViewerMsg::Find => return self.viewer_submit(),
@@ -394,6 +418,13 @@ impl App {
             ViewerMsg::Press => self.viewer_press(),
             ViewerMsg::Link(target) => return self.viewer_link(&target),
             ViewerMsg::MdEnter(leaf) => self.viewer_md_enter(leaf),
+            ViewerMsg::MdTextPress(pos, gutter) => {
+                if let Some(v) = self.screen.viewer_mut() {
+                    v.mds.pressed_at = Some((pos, gutter));
+                }
+            }
+            ViewerMsg::MdTextDrag(pos) => self.viewer_md_drag(pos),
+            ViewerMsg::MdAutoScroll(n) => return self.viewer_md_edge_tick(n),
             ViewerMsg::MdExit(leaf) => {
                 if let Some(v) = self.screen.viewer_mut().filter(|v| v.mds.hover == Some(leaf)) {
                     v.mds.hover = None;
@@ -536,9 +567,8 @@ impl App {
                 Task::none()
             }
             _ if ctrl && ch == Some("a") => {
-                let n = v.md.as_ref().map_or(0, |md| md.leaves.len());
-                if n > 0 {
-                    v.mds.sel = Some((0, n - 1));
+                if let Some(all) = v.md.as_ref().and_then(|md| markdown::all_range(&md.leaves)) {
+                    v.mds.sel = Some(all);
                     v.mds.press = None;
                 }
                 Task::none()
@@ -564,21 +594,44 @@ impl App {
         })
     }
 
-    /// The pointer entered block `leaf` of rendered Markdown: during a
-    /// press, reaching another block makes it a drag that selects up to it.
+    /// The pointer entered block `leaf` of rendered Markdown (its copy button shows).
     fn viewer_md_enter(&mut self, leaf: usize) {
-        let Some(v) = self.screen.viewer_mut() else { return };
-        let m = &mut v.mds;
-        m.hover = Some(leaf);
-        if let Some(press) = m.press.as_mut() {
-            if press.anchor != Some(leaf) {
-                press.dragged = true;
-            }
-            if press.dragged {
-                let anchor = *press.anchor.get_or_insert(leaf);
-                m.sel = Some((anchor, leaf));
-            }
+        if let Some(v) = self.screen.viewer_mut() {
+            v.mds.hover = Some(leaf);
         }
+    }
+
+    /// During a press in rendered Markdown the pointer reached text place
+    /// `pos`: leaving the pressed place makes it a drag, which selects from
+    /// the press to there (by the press's unit: characters, words or blocks).
+    fn viewer_md_drag(&mut self, pos: markdown::Pos) {
+        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(md) = v.md.as_ref() else { return };
+        let m = &mut v.mds;
+        let Some(press) = m.press.as_mut() else { return };
+        // A press off the text begins the selection where the drag reaches it.
+        let unit = press.unit;
+        let anchor = *press.anchor.get_or_insert_with(|| markdown::unit_range(&md.leaves, unit, pos));
+        if !press.dragged && unit == markdown::Unit::Char && pos == anchor.0 {
+            return;
+        }
+        press.dragged = true;
+        m.sel = Some(markdown::drag_range(&md.leaves, unit, anchor, pos));
+    }
+
+    /// The next tick of scrolling at an edge during a selection drag.
+    fn viewer_md_edge_tick(&mut self, n: u64) -> Task<Message> {
+        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let m = &mut v.mds;
+        if m.edge_tick != Some(n) {
+            return Task::none();
+        }
+        m.edge_tick = None;
+        if m.edge == 0.0 || !m.press.is_some_and(|p| p.dragged) {
+            return Task::none();
+        }
+        let by = scrollable::scroll_by(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y: m.edge });
+        Task::batch([by, md_edge_schedule(m)])
     }
 
     /// F3 / Shift+F3 (and Enter in the find box) in rendered Markdown:
@@ -684,18 +737,18 @@ impl App {
         }
     }
 
-    /// Ctrl+C / Ctrl+Insert in rendered Markdown: the selected blocks as plain text.
+    /// Ctrl+C / Ctrl+Insert in rendered Markdown: the selected text as plain text.
     fn viewer_md_copy(&mut self) -> Task<Message> {
         let Some(v) = self.screen.viewer_mut() else { return Task::none() };
         let Some(md) = v.md.clone() else { return Task::none() };
-        let Some((a, b)) = v.mds.sel.filter(|_| !md.leaves.is_empty()) else {
-            v.note = Some(("Nothing selected: drag over blocks with the mouse or press Ctrl+A".into(), Tone::Info));
+        let text = v.mds.sel.map(|(a, b)| markdown::copy_range(&md.leaves, a, b)).unwrap_or_default();
+        if text.is_empty() {
+            v.note = Some(("Nothing selected: drag over the text with the mouse or press Ctrl+A".into(), Tone::Info));
             return Task::none();
-        };
-        let (a, b) = (a.min(b), a.max(b).min(md.leaves.len() - 1));
-        let n = b + 1 - a;
-        v.note = Some((format!("Copied {n} block{}", if n == 1 { "" } else { "s" }), Tone::Info));
-        iced::clipboard::write(markdown::copy_text(&md.leaves[a..=b]))
+        }
+        let n = text.chars().count();
+        v.note = Some((format!("Copied {n} character{}", if n == 1 { "" } else { "s" }), Tone::Info));
+        iced::clipboard::write(text)
     }
 
     /// The copy button of a code block or quote: copies the block's text.
@@ -850,9 +903,9 @@ impl App {
         ("F7, F, /, Ctrl+F", "Find text (rendered Markdown: marks all matches in place)"),
         ("F3, Shift+F3", "Find next / previous"),
         ("C", "Case-sensitive find on / off"),
-        ("Mouse drag, Shift+click", "Select text (hex mode: in the hex or the character column; rendered Markdown: whole blocks)"),
+        ("Mouse drag, Shift+click", "Select text (hex mode: in the hex or the character column; rendered Markdown: double-click a word, triple-click or click left of a block for the whole block)"),
         ("Ctrl+C, Ctrl+Insert", "Copy the selection (hex column as hex digits; at most 16 MB; rendered Markdown: as plain text)"),
-        ("Ctrl+A", "Select the whole file (rendered Markdown: all blocks)"),
+        ("Ctrl+A", "Select the whole file"),
         ("Ctrl+T", "Rendered Markdown: show / hide the contents sidebar (headings; click one to go there)"),
         ("+, -, Ctrl+wheel", "Zoom an image in / out"),
         ("0, *", "Fit the image to the window"),
@@ -918,21 +971,29 @@ impl App {
         }
     }
 
-    fn viewer_pointer(&mut self, at: Option<Point>) {
-        let Some(v) = self.screen.viewer_mut() else { return };
+    fn viewer_pointer(&mut self, at: Option<Point>) -> Task<Message> {
+        let height = self.viewer_body_size().height;
+        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
         v.pointer = at;
-        // Rendered Markdown: a press that moves becomes a block selection drag.
-        if let (Some(p), Some(press)) = (at, v.mds.press.as_mut()) {
-            if !press.dragged && p.distance(press.at) >= DRAG_THRESHOLD {
-                press.dragged = true;
-                if let Some(anchor) = press.anchor {
-                    v.mds.sel = Some((anchor, v.mds.hover.unwrap_or(anchor)));
-                }
+        // Rendered Markdown: a selection drag near the top or bottom edge
+        // scrolls the view (faster nearer the edge) while it stays there.
+        if v.rendered {
+            let m = &mut v.mds;
+            let dragging = m.press.is_some_and(|p| p.dragged);
+            m.edge = match at.filter(|_| dragging) {
+                Some(p) if p.y < MD_EDGE => -md_edge_speed(MD_EDGE - p.y.max(0.0)),
+                Some(p) if p.y > height - MD_EDGE => md_edge_speed(p.y.min(height) - (height - MD_EDGE)),
+                _ => 0.0,
+            };
+            if m.edge != 0.0 && m.edge_tick.is_none() {
+                return md_edge_schedule(m);
             }
+            return Task::none();
         }
         if let Some(p) = at.filter(|_| v.selecting) {
             self.viewer_drag_to(p);
         }
+        Task::none()
     }
 
     /// The viewer wants window-wide pointer moves and left presses: a
@@ -992,21 +1053,42 @@ impl App {
         let Some(v) = self.screen.viewer_mut() else { return };
         if v.rendered && v.md.is_some() {
             // Not over the body, on the contents sidebar or on the scrollbar.
+            let pressed_at = v.mds.pressed_at.take();
             let Some(p) = v.pointer.filter(|p| p.x >= toc && p.x < view.width - IMAGE_BAR) else { return };
+            let Some(md) = v.md.as_ref() else { return };
             let m = &mut v.mds;
             if std::mem::take(&mut m.skip_press) {
                 return;
             }
-            match (shift, m.hover) {
-                // Shift+click extends the selection (or selects that block).
-                (true, Some(head)) => {
+            let click = iced::advanced::mouse::Click::new(p, mouse::Button::Left, m.click);
+            m.click = Some(click);
+            use markdown::Unit;
+            match (shift, pressed_at) {
+                // Shift+click extends the selection from its anchor (or
+                // selects from the press place).
+                (true, Some((head, _))) => {
                     let anchor = m.sel.map_or(head, |s| s.0);
                     m.sel = Some((anchor, head));
-                    m.press = Some(MdPress { at: p, anchor: Some(anchor), dragged: true });
+                    m.press = Some(MdPress { anchor: Some((anchor, anchor)), unit: Unit::Char, dragged: true });
                 }
-                // Shift+click off the blocks keeps the selection.
+                // Shift+click off the text keeps the selection.
                 (true, None) => {}
-                _ => m.press = Some(MdPress { at: p, anchor: m.hover, dragged: false }),
+                (false, Some((pos, gutter))) => {
+                    let unit = match click.kind() {
+                        _ if gutter => Unit::Block,
+                        iced::advanced::mouse::click::Kind::Single => Unit::Char,
+                        iced::advanced::mouse::click::Kind::Double => Unit::Word,
+                        iced::advanced::mouse::click::Kind::Triple => Unit::Block,
+                    };
+                    let range = markdown::unit_range(&md.leaves, unit, pos);
+                    // A word or block is selected at once (and kept on release).
+                    let keep = unit != Unit::Char;
+                    if keep {
+                        m.sel = Some(range);
+                    }
+                    m.press = Some(MdPress { anchor: Some(range), unit, dragged: keep });
+                }
+                (false, None) => m.press = Some(MdPress { anchor: None, unit: Unit::Char, dragged: false }),
             }
             v.note = None;
             return;
@@ -1038,9 +1120,10 @@ impl App {
             v.mds.skip_press = false;
             // A plain click in rendered Markdown clears the selection (a
             // link under it opens through its own message).
-            if v.mds.press.take().is_some_and(|p| !p.dragged) {
+            if v.mds.press.take().is_some_and(|p| !p.dragged) || v.mds.sel.is_some_and(|(a, b)| a == b) {
                 v.mds.sel = None;
             }
+            v.mds.edge = 0.0;
             v.selecting = false;
             v.pan = None;
             if v.sel.is_some_and(|s| s.is_empty()) {
@@ -1483,9 +1566,9 @@ impl App {
             Content::Loaded(Loaded::Doc(doc)) if v.rendered => {
                 info.push(rc_core::format::size(doc.size));
                 info.push("Markdown".into());
-                if let Some((a, b)) = v.mds.sel {
-                    let n = a.abs_diff(b) + 1;
-                    info.push(format!("{n} block{} selected", if n == 1 { "" } else { "s" }));
+                if let Some((a, b)) = v.mds.sel.filter(|(a, b)| a != b) {
+                    let n = a.leaf.abs_diff(b.leaf) + 1;
+                    info.push(if n > 1 { format!("{n} blocks selected") } else { "Text selected".to_string() });
                 }
             }
             Content::Loaded(Loaded::Doc(doc)) => {
@@ -1602,7 +1685,8 @@ impl App {
             (&["F7"], "find"),
             (&["F3", "Shift+F3"], "next/prev"),
             (&["C"], "match case"),
-            (&[], "drag select blocks"),
+            (&[], "drag select"),
+            (&[], "triple-click block"),
             (&["Ctrl+C"], "copy"),
             (&["Ctrl+T"], "contents"),
             (&[], "click a link to open it"),
@@ -1743,10 +1827,10 @@ fn markdown_body(v: &Viewer, toc: bool) -> Element<'_, Message> {
     let Some(md) = &v.md else { return Space::new(Length::Fill, Length::Fill).into() };
     let m = &v.mds;
     // Rebuilt only when what it shows changes: not on pointer moves.
-    let sel = m.sel.map(|(a, b)| (a.min(b), a.max(b)));
+    let sel = m.sel.map(|(a, b)| (a.min(b), a.max(b))).filter(|(a, b)| a != b);
     let hover = markdown::copy_hover(&md.copyable, m.hover);
     let key = (v.seq, Arc::as_ptr(md) as usize, markdown::theme_key(), sel, m.generation, m.hit, hover, m.copied);
-    let marks = markdown::Marks { sel, hits: &m.hits, current: m.hit, hover, copied: m.copied };
+    let marks = markdown::Marks { sel, select: true, hits: &m.hits, current: m.hit, hover, copied: m.copied };
     let body = scrollable::Scrollable::new(lazy(key, move |_| markdown::view(&md.blocks, marks)))
         .id(markdown_scroll_id())
         .direction(Direction::Vertical(scrollbar::bar()))
@@ -1778,6 +1862,19 @@ fn toggle_case(v: &mut Viewer) -> String {
         note += &format!(" · {} match{}", hits.len(), if hits.len() == 1 { "" } else { "es" });
     }
     note
+}
+
+/// Scroll speed (pixels per tick) of a selection drag `depth` pixels into an edge band.
+fn md_edge_speed(depth: f32) -> f32 {
+    4.0 + depth.clamp(0.0, MD_EDGE) * 1.2
+}
+
+/// Schedules the next tick of scrolling at an edge.
+fn md_edge_schedule(m: &mut MdState) -> Task<Message> {
+    m.edge_gen += 1;
+    let n = m.edge_gen;
+    m.edge_tick = Some(n);
+    delayed(MD_EDGE_TICK, Message::Viewer(ViewerMsg::MdAutoScroll(n)))
 }
 
 fn md_search(v: &mut Viewer) {

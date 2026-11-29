@@ -10,6 +10,7 @@ mod help;
 mod hotlist;
 mod hotlist_tree;
 mod markdown;
+mod md_text;
 mod network;
 mod palette;
 mod screen;

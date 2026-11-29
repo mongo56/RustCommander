@@ -3,13 +3,14 @@
 //! builds the widgets in a MarkText-like reading column. No HTML rendering
 //! (raw HTML shows as text), no images (alt text only), no math.
 
+use super::md_text::MdText;
 use super::viewer::ViewerMsg;
 use super::Message;
 use crate::theme::{self, filled, Colors};
 use iced::alignment::Horizontal;
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::text::{LineHeight, Span, Wrapping};
-use iced::widget::{column, container, mouse_area, rich_text, row, stack, text, Column, Row, Space};
+use iced::widget::{column, container, mouse_area, row, stack, text, Column, Row, Space};
 use iced::{Border, Element, Font, Length, Padding};
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 use std::cell::Cell;
@@ -364,6 +365,11 @@ fn plain(inlines: &[Inline]) -> String {
     inlines.iter().map(|i| i.text.as_str()).collect()
 }
 
+/// Byte length of `plain(inlines)`.
+fn text_len(inlines: &[Inline]) -> usize {
+    inlines.iter().map(|i| i.text.len()).sum()
+}
+
 #[derive(Default)]
 struct Flat {
     out: Vec<Leaf>,
@@ -515,6 +521,140 @@ pub(super) fn copy_text(leaves: &[Leaf]) -> String {
         }
     }
     out
+}
+
+/// A place in the text of the rendered view: byte `byte` of piece `piece`
+/// (a table cell, else 0) of leaf `leaf`, in the plain text `Leaf::pieces`
+/// holds (which is the text each piece's widget draws). Ordered as in the
+/// document.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pos {
+    pub leaf: usize,
+    pub piece: usize,
+    pub byte: usize,
+}
+
+/// What a selection drag extends by: characters, words (it began with a
+/// double-click) or whole leaves (a triple-click or a press on a block's gutter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    Char,
+    Word,
+    Block,
+}
+
+/// The start and end of leaf `leaf`'s text.
+pub(super) fn leaf_range(leaves: &[Leaf], leaf: usize) -> (Pos, Pos) {
+    let pieces = leaves.get(leaf).map_or(&[][..], |l| l.pieces.as_slice());
+    let piece = pieces.len().saturating_sub(1);
+    (Pos { leaf, piece: 0, byte: 0 }, Pos { leaf, piece, byte: pieces.last().map_or(0, String::len) })
+}
+
+/// Everything: from the start of the first leaf to the end of the last.
+pub(super) fn all_range(leaves: &[Leaf]) -> Option<(Pos, Pos)> {
+    let last = leaves.len().checked_sub(1)?;
+    Some((leaf_range(leaves, 0).0, leaf_range(leaves, last).1))
+}
+
+/// Byte range of the word at byte `at` of `s`: a run of letters, digits
+/// and `_`, of white space, or a single other character (the one at `at`,
+/// or before it at the end of the text).
+pub(super) fn word_at(s: &str, at: usize) -> (usize, usize) {
+    #[derive(PartialEq)]
+    enum Class {
+        Word,
+        Space,
+        Other,
+    }
+    let class = |c: char| {
+        if c.is_alphanumeric() || c == '_' {
+            Class::Word
+        } else if c.is_whitespace() {
+            Class::Space
+        } else {
+            Class::Other
+        }
+    };
+    let mut at = at.min(s.len());
+    while !s.is_char_boundary(at) {
+        at -= 1;
+    }
+    let Some((start, c)) = s[at..].chars().next().map(|c| (at, c)).or_else(|| s[..at].char_indices().next_back()) else {
+        return (0, 0);
+    };
+    let k = class(c);
+    if k == Class::Other {
+        return (start, start + c.len_utf8());
+    }
+    let begin = s[..start].char_indices().rev().take_while(|&(_, c)| class(c) == k).last().map_or(start, |(i, _)| i);
+    let end = s[start..].char_indices().find(|&(_, c)| class(c) != k).map_or(s.len(), |(i, _)| start + i);
+    (begin, end)
+}
+
+/// The range of `unit` around `pos`: the place itself, its word, or its leaf.
+pub(super) fn unit_range(leaves: &[Leaf], unit: Unit, pos: Pos) -> (Pos, Pos) {
+    match unit {
+        Unit::Char => (pos, pos),
+        Unit::Word => {
+            let s = leaves.get(pos.leaf).and_then(|l| l.pieces.get(pos.piece)).map_or("", String::as_str);
+            let (a, b) = word_at(s, pos.byte);
+            (Pos { byte: a, ..pos }, Pos { byte: b, ..pos })
+        }
+        Unit::Block => leaf_range(leaves, pos.leaf),
+    }
+}
+
+/// The selection (anchor, head) a drag makes when it began on the unit
+/// range `anchor` and is now at `head`: from the far side of the anchor's
+/// range to the far side of the head's.
+pub(super) fn drag_range(leaves: &[Leaf], unit: Unit, anchor: (Pos, Pos), head: Pos) -> (Pos, Pos) {
+    let (hs, he) = unit_range(leaves, unit, head);
+    if head >= anchor.0 { (anchor.0, he.max(anchor.1)) } else { (anchor.1, hs) }
+}
+
+/// Byte `byte` of `s`, clamped into it and back to a character boundary.
+fn floor(s: &str, byte: usize) -> usize {
+    let mut at = byte.min(s.len());
+    while !s.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The text between places `a` and `b` (either way round) as `copy_text`
+/// writes it: the first and last leaves cut there (the first keeps its list
+/// marker only when the selection begins at its start and goes past it, or
+/// covers it), the leaves in between whole.
+pub(super) fn copy_range(leaves: &[Leaf], a: Pos, b: Pos) -> String {
+    let (start, end) = (a.min(b), a.max(b));
+    if leaves.is_empty() || start == end {
+        return String::new();
+    }
+    let last = leaves.len() - 1;
+    if start.leaf > last {
+        return String::new();
+    }
+    let end = end.min(leaf_range(leaves, last).1);
+    let mut part: Vec<Leaf> = leaves[start.leaf..=end.leaf].to_vec();
+    let whole_end = end >= leaf_range(leaves, end.leaf).1;
+    let tail = part.last_mut().expect("at least one leaf");
+    tail.pieces.truncate(end.piece + 1);
+    if let Some(p) = tail.pieces.last_mut() {
+        let cut = floor(p, end.byte);
+        p.truncate(cut);
+    }
+    let head = &mut part[0];
+    let at_start = start.piece == 0 && start.byte == 0;
+    let n = start.piece.min(head.pieces.len().saturating_sub(1));
+    head.pieces.drain(..n);
+    if let Some(p) = head.pieces.first_mut() {
+        let cut = floor(p, start.byte);
+        p.drain(..cut);
+    }
+    if !(at_start && (start.leaf < end.leaf || whole_end)) {
+        head.prefix.clear();
+    }
+    copy_text(&part)
 }
 
 /// Id of the container around the leaf holding the current find match.
@@ -808,12 +948,14 @@ pub(super) fn theme_key() -> u64 {
     h.finish()
 }
 
-/// What the view marks besides the text: the selected leaves (an inclusive
-/// range, either way round), the find matches (in document order) and the
-/// current one (an index of `hits`).
+/// What the view marks besides the text: the selection (start and end, in
+/// order), the find matches (in document order) and the current one (an
+/// index of `hits`).
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Marks<'a> {
-    pub sel: Option<(usize, usize)>,
+    pub sel: Option<(Pos, Pos)>,
+    /// The text reports pointer positions for selecting (off in quick view).
+    pub select: bool,
     pub hits: &'a [Hit],
     pub current: Option<usize>,
     /// The leaf under the pointer: the code blocks and quotes holding it show a copy button.
@@ -848,40 +990,60 @@ fn view_counted(blocks: &[Block], marks: Marks<'_>) -> (Element<'static, Message
     (container(content).center_x(Length::Fill).padding([28, 32]).into(), ctx.next.get())
 }
 
-fn rich<'a>(spans: Vec<Span<'static, Message, Font>>, size: f32, color: iced::Color) -> Element<'a, Message> {
-    rich_text(spans).size(size).line_height(LineHeight::Relative(1.6)).font(BODY).color(color).width(Length::Fill).into()
+/// How a part of a piece is drawn: selected, a find match (the current one
+/// or not) or plain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Plain,
+    Hit(bool),
+    Selected,
 }
 
-/// A find match's look: the current one like the text view's, the others fainter.
-fn marked(span: Span<'static, Message, Font>, current: Option<bool>, c: &Colors) -> Span<'static, Message, Font> {
-    match current {
-        Some(true) => span.color(c.bg).background(c.selected),
-        Some(false) => span.background(iced::Color { a: 0.4, ..c.selected }),
-        None => span,
+/// The selected bytes of a piece (`None`: none).
+type Sel = Option<(usize, usize)>;
+
+/// A part's look: selected text like the text view's selection, the
+/// current find match like the text view's, the other matches fainter.
+fn marked(span: Span<'static, Message, Font>, look: Look, c: &Colors) -> Span<'static, Message, Font> {
+    match look {
+        Look::Selected => span.background(c.cursor),
+        Look::Hit(true) => span.color(c.bg).background(c.selected),
+        Look::Hit(false) => span.background(iced::Color { a: 0.4, ..c.selected }),
+        Look::Plain => span,
     }
 }
 
-/// Splits bytes `start..end` of a piece at the edges of `marks`: each part
-/// with whether a mark covers it (and if it is the current match).
-fn cut(start: usize, end: usize, marks: &[Mark]) -> Vec<(usize, usize, Option<bool>)> {
+/// Splits bytes `start..end` of a piece at the edges of `marks` (find
+/// matches) and of the selection `sel`: each part with its look (the
+/// selection over the matches).
+fn cut(start: usize, end: usize, marks: &[Mark], sel: Sel) -> Vec<(usize, usize, Look)> {
     let mut at = vec![start, end];
-    at.extend(marks.iter().flat_map(|&(a, b, _)| [a, b]).filter(|&x| x > start && x < end));
+    let edges = marks.iter().map(|&(a, b, _)| (a, b)).chain(sel);
+    at.extend(edges.flat_map(|(a, b)| [a, b]).filter(|&x| x > start && x < end));
     at.sort_unstable();
     at.dedup();
     at.windows(2)
-        .map(|w| (w[0], w[1], marks.iter().find(|&&(a, b, _)| a <= w[0] && w[1] <= b).map(|m| m.2)))
+        .map(|w| {
+            let look = if sel.is_some_and(|(a, b)| a <= w[0] && w[1] <= b) {
+                Look::Selected
+            } else {
+                marks.iter().find(|&&(a, b, _)| a <= w[0] && w[1] <= b).map_or(Look::Plain, |m| Look::Hit(m.2))
+            };
+            (w[0], w[1], look)
+        })
         .collect()
 }
 
-/// Text spans of `inlines`; `bold` makes them all bold; `marks` are find matches.
-fn spans(inlines: &[Inline], c: &Colors, size: f32, bold: bool, marks: &[Mark]) -> Vec<Span<'static, Message, Font>> {
+/// Text spans of `inlines`; `bold` makes them all bold; `marks` are find
+/// matches, `sel` the selected bytes. Their text is the piece's (`plain`).
+fn spans(inlines: &[Inline], c: &Colors, size: f32, bold: bool, marks: &[Mark], sel: Sel) -> Vec<Span<'static, Message, Font>> {
     let mut out = Vec::new();
     let mut pos = 0;
     for i in inlines {
         let start = pos;
         pos += i.text.len();
-        for (a, b, mark) in cut(start, pos, marks) {
-            out.push(marked(styled(i, i.text[a - start..b - start].to_string(), c, size, bold), mark, c));
+        for (a, b, look) in cut(start, pos, marks, sel) {
+            out.push(marked(styled(i, i.text[a - start..b - start].to_string(), c, size, bold), look, c));
         }
     }
     out
@@ -913,26 +1075,9 @@ fn styled(i: &Inline, text: String, c: &Colors, size: f32, bold: bool) -> Span<'
     span
 }
 
-/// Monospace text (a code or HTML block), with find matches marked.
-fn mono(s: &str, color: iced::Color, c: &Colors, marks: &[Mark]) -> Element<'static, Message> {
-    if marks.is_empty() {
-        return text(s.to_string())
-            .font(Font::MONOSPACE)
-            .size(CODE_SIZE)
-            .line_height(LineHeight::Relative(1.5))
-            .wrapping(Wrapping::WordOrGlyph)
-            .color(color)
-            .into();
-    }
-    let spans: Vec<Span<'static, Message, Font>> =
-        cut(0, s.len(), marks).into_iter().map(|(a, b, mark)| marked(Span::new(s[a..b].to_string()), mark, c)).collect();
-    rich_text(spans)
-        .font(Font::MONOSPACE)
-        .size(CODE_SIZE)
-        .line_height(LineHeight::Relative(1.5))
-        .wrapping(Wrapping::WordOrGlyph)
-        .color(color)
-        .into()
+/// Spans of monospace text (a code or HTML block), with find matches and the selection marked.
+fn mono_spans(s: &str, c: &Colors, marks: &[Mark], sel: Sel) -> Vec<Span<'static, Message, Font>> {
+    cut(0, s.len(), marks, sel).into_iter().map(|(a, b, look)| marked(Span::new(s[a..b].to_string()), look, c)).collect()
 }
 
 fn heading_size(level: u8) -> f32 {
@@ -964,8 +1109,35 @@ impl Ctx<'_> {
         i
     }
 
-    fn selected(&self, leaf: usize) -> bool {
-        self.marks.sel.is_some_and(|(a, b)| (a.min(b)..=a.max(b)).contains(&leaf))
+    /// The selected bytes of piece `piece` (`len` bytes long) of leaf `leaf`.
+    fn sel_in(&self, leaf: usize, piece: usize, len: usize) -> Sel {
+        let (s, e) = self.marks.sel?;
+        if (leaf, piece) < (s.leaf, s.piece) || (leaf, piece) > (e.leaf, e.piece) {
+            return None;
+        }
+        let a = if (leaf, piece) == (s.leaf, s.piece) { s.byte.min(len) } else { 0 };
+        let b = if (leaf, piece) == (e.leaf, e.piece) { e.byte.min(len) } else { len };
+        (a < b).then_some((a, b))
+    }
+
+    /// Leaf `leaf` is drawn tinted: it has no text (`empty`) to show the
+    /// selection with, and is in it.
+    fn tinted(&self, leaf: usize, empty: bool) -> bool {
+        empty && self.marks.sel.is_some_and(|(s, e)| s < e && s.leaf <= leaf && leaf <= e.leaf)
+    }
+
+    /// The text widget of piece `piece` of leaf `leaf`, in the body font.
+    fn text(&self, leaf: usize, piece: usize, spans: Vec<Span<'static, Message, Font>>, size: f32, color: iced::Color) -> MdText {
+        MdText::new(spans, size, BODY, color).at(self.marks.select, leaf, piece)
+    }
+
+    /// A code or HTML block's text (leaf `leaf`).
+    fn mono(&self, leaf: usize, s: &str, color: iced::Color) -> MdText {
+        let spans = mono_spans(s, &self.c, &self.marks(leaf, 0), self.sel_in(leaf, 0, s.len()));
+        MdText::new(spans, CODE_SIZE, Font::MONOSPACE, color)
+            .line_height(1.5)
+            .wrapping(Wrapping::WordOrGlyph)
+            .at(self.marks.select, leaf, 0)
     }
 
     /// The find matches in piece `piece` of leaf `leaf`.
@@ -980,13 +1152,13 @@ impl Ctx<'_> {
             .collect()
     }
 
-    /// Leaf `leaf` drawn as `content`: tinted when selected (if `tint`; else
-    /// `content` shows that itself), telling the viewer when the pointer
+    /// Leaf `leaf` drawn as `content`: tinted if `tint` (see `tinted`; else
+    /// `content` shows the selection itself), telling the viewer when the pointer
     /// enters it (selection drags), and with the id `locate` looks for when
     /// it holds the current match.
     fn leaf(&self, leaf: usize, content: Element<'static, Message>, tint: bool) -> Element<'static, Message> {
         let mut wrap = container(content).width(Length::Fill);
-        if tint && self.selected(leaf) {
+        if tint {
             wrap = wrap.style(filled(self.c.cursor));
         }
         if self.marks.current.and_then(|k| self.marks.hits.get(k)).is_some_and(|h| h.leaf == leaf) {
@@ -1002,7 +1174,10 @@ impl Ctx<'_> {
     /// top-right corner while the pointer is over one of its leaves.
     fn with_copy(&self, a: usize, b: usize, content: Element<'static, Message>) -> Element<'static, Message> {
         if !self.marks.hover.is_some_and(|h| a <= h && h < b) {
-            return content;
+            // A stack all the same: the widget tree keeps its shape when the
+            // button shows, so the text keeps its state (a selection drag
+            // going on through it).
+            return stack![content, Space::new(0, 0)].width(Length::Fill).into();
         }
         let c = &self.c;
         let done = self.marks.copied == Some(a);
@@ -1045,25 +1220,30 @@ impl Ctx<'_> {
         match b {
             Block::Paragraph(s) => {
                 let i = self.take();
-                self.leaf(i, rich(spans(s, c, BODY_SIZE, false, &self.marks(i, 0)), BODY_SIZE, color), true)
+                let n = text_len(s);
+                let spans = spans(s, c, BODY_SIZE, false, &self.marks(i, 0), self.sel_in(i, 0, n));
+                self.leaf(i, self.text(i, 0, spans, BODY_SIZE, color).into(), self.tinted(i, n == 0))
             }
             Block::Heading(level, s) => {
                 let i = self.take();
                 let size = heading_size(*level);
                 let color = if *level == 6 { c.muted } else { color };
-                let title = rich(spans(s, c, size, true, &self.marks(i, 0)), size, color);
+                let n = text_len(s);
+                let spans = spans(s, c, size, true, &self.marks(i, 0), self.sel_in(i, 0, n));
+                let title: Element<'static, Message> = self.text(i, 0, spans, size, color).into();
                 let top = if *level <= 2 { 10.0 } else { 6.0 };
                 let inner: Element<'static, Message> =
                     if *level <= 2 { column![title, hline(c)].spacing(4).into() } else { title };
-                let wrap = container(self.leaf(i, inner, true)).padding(Padding { top, ..Padding::ZERO });
+                let wrap = container(self.leaf(i, inner, self.tinted(i, n == 0))).padding(Padding { top, ..Padding::ZERO });
                 // Found by `heading_tops` (the contents sidebar).
                 if *level <= TOC_LEVELS { wrap.id(container::Id::new(heading_id(i))).into() } else { wrap.into() }
             }
             Block::Code(code) => {
                 let i = self.take();
-                let bg = if self.selected(i) { c.cursor } else { c.header };
+                let bg = if self.tinted(i, code.is_empty()) { c.cursor } else { c.header };
                 let border = c.border;
-                let content = container(mono(code, c.text, c, &self.marks(i, 0)))
+                // The pointer reaches it over the block's padding too.
+                let content = container(self.mono(i, code, c.text).width(Length::Fill).reach(12.0, None))
                     .padding(12)
                     .width(Length::Fill)
                     .style(move |_| container::Style {
@@ -1076,7 +1256,7 @@ impl Ctx<'_> {
             }
             Block::Html(html) => {
                 let i = self.take();
-                self.leaf(i, mono(html, c.muted, c, &self.marks(i, 0)), true)
+                self.leaf(i, self.mono(i, html, c.muted).into(), self.tinted(i, html.is_empty()))
             }
             Block::Quote(inner) => {
                 let first = self.next.get();
@@ -1137,13 +1317,26 @@ impl Ctx<'_> {
             .collect();
         let line = |cells: &[Vec<Inline>], bold: bool, bg: iced::Color| -> Element<'static, Message> {
             let leaf = self.take();
-            let bg = if self.selected(leaf) { c.cursor } else { bg };
+            let bg = if self.tinted(leaf, cells.iter().all(|cell| text_len(cell) == 0)) { c.cursor } else { bg };
             let texts = Row::with_children((0..n).map(|k| {
-                let s = cells.get(k).map(|cell| spans(cell, c, BODY_SIZE, bold, &self.marks(leaf, k))).unwrap_or_default();
-                container(rich_text(s).size(BODY_SIZE).line_height(LineHeight::Relative(1.5)).font(BODY).color(c.text))
+                let s = cells
+                    .get(k)
+                    .map(|cell| spans(cell, c, BODY_SIZE, bold, &self.marks(leaf, k), self.sel_in(leaf, k, text_len(cell))))
+                    .unwrap_or_default();
+                let align = align.get(k).copied().unwrap_or(Horizontal::Left);
+                // Left-aligned cells fill the cell, so the pointer reaches
+                // their text from anywhere in it; others reach over the padding.
+                let width = if align == Horizontal::Left { Length::Fill } else { Length::Shrink };
+                let cell = self
+                    .text(leaf, k, s, BODY_SIZE, c.text)
+                    .line_height(1.5)
+                    .width(width)
+                    .reach(5.0, Some(10.0))
+                    .at(self.marks.select && k < cells.len(), leaf, k);
+                container(cell)
                     .padding([5, 10])
                     .width(Length::FillPortion(widths[k]))
-                    .align_x(align.get(k).copied().unwrap_or(Horizontal::Left))
+                    .align_x(align)
                     .into()
             }))
             .width(Length::Fill);
@@ -1358,19 +1551,111 @@ mod tests {
         assert_eq!(copy_text(&l[3..6]), "  - inner\n[x] done\n\n3. three");
     }
 
+    fn pos(leaf: usize, piece: usize, byte: usize) -> Pos {
+        Pos { leaf, piece, byte }
+    }
+
+    #[test]
+    fn copy_of_a_partial_selection() {
+        let l = leaves(&parse(MIXED));
+        let copy = |a, b| copy_range(&l, a, b);
+        // Cut in the first and last leaves; markers kept on the later leaves.
+        assert_eq!(copy(pos(1, 0, 5), pos(3, 0, 3)), "text and code.\n\n- one\n  - inn");
+        // Either way round.
+        assert_eq!(copy(pos(3, 0, 3), pos(1, 0, 5)), "text and code.\n\n- one\n  - inn");
+        // From the start of a list item past it: with its marker.
+        assert_eq!(copy(pos(2, 0, 0), pos(3, 0, 2)), "- one\n  - in");
+        // Within one item: the marker only when the item is whole.
+        assert_eq!(copy(pos(2, 0, 0), pos(2, 0, 2)), "on");
+        assert_eq!(copy(pos(2, 0, 0), pos(2, 0, 3)), "- one");
+        assert_eq!(copy(pos(2, 0, 1), pos(2, 0, 2)), "n");
+        // Code without fences, into a table row (cells tab-separated).
+        assert_eq!(copy(pos(7, 0, 3), pos(8, 1, 1)), "a() {}\nfn b() {}\n\nA\tB");
+        // From the second cell of a row to the middle of the next row's second cell.
+        assert_eq!(copy(pos(8, 1, 0), pos(9, 1, 1)), "B\n1\tx");
+        assert_eq!(copy(pos(9, 1, 0), pos(9, 1, 1)), "x");
+        // Nothing, everything.
+        assert_eq!(copy(pos(4, 0, 2), pos(4, 0, 2)), "");
+        let (a, b) = all_range(&l).unwrap();
+        assert_eq!(copy(a, b), copy_text(&l));
+        assert_eq!(all_range(&[]), None);
+        // Places past the text are clamped.
+        assert_eq!(copy(pos(9, 1, 1), pos(99, 0, 0)), "2");
+    }
+
+    #[test]
+    fn words_and_units() {
+        let s = "hello, world_1 ok";
+        assert_eq!(word_at(s, 2), (0, 5));
+        assert_eq!(word_at(s, 5), (5, 6));
+        assert_eq!(word_at(s, 6), (6, 7));
+        assert_eq!(word_at(s, 8), (7, 14));
+        // At the end: the word before.
+        assert_eq!(word_at(s, s.len()), (15, 17));
+        assert_eq!(word_at("a  b", 2), (1, 3));
+        assert_eq!(word_at("", 0), (0, 0));
+        // Inside a multi-byte character.
+        assert_eq!(word_at("Šček x", 3), (0, 6));
+
+        let l = leaves(&parse(MIXED));
+        assert_eq!(unit_range(&l, Unit::Word, pos(1, 0, 6)), (pos(1, 0, 5), pos(1, 0, 9)));
+        assert_eq!(unit_range(&l, Unit::Block, pos(9, 0, 0)), (pos(9, 0, 0), pos(9, 1, 2)));
+        assert_eq!(unit_range(&l, Unit::Char, pos(1, 0, 6)), (pos(1, 0, 6), pos(1, 0, 6)));
+        // A drag from a word: the word stays selected whichever way it goes.
+        let word = (pos(1, 0, 5), pos(1, 0, 9));
+        assert_eq!(drag_range(&l, Unit::Word, word, pos(1, 0, 15)), (pos(1, 0, 5), pos(1, 0, 18)));
+        assert_eq!(drag_range(&l, Unit::Word, word, pos(1, 0, 1)), (pos(1, 0, 9), pos(1, 0, 0)));
+        // By blocks, and by characters.
+        let block = leaf_range(&l, 2);
+        assert_eq!(drag_range(&l, Unit::Block, block, pos(0, 0, 3)), (pos(2, 0, 3), pos(0, 0, 0)));
+        assert_eq!(drag_range(&l, Unit::Block, block, pos(4, 0, 1)), (pos(2, 0, 0), pos(4, 0, 4)));
+        let at = (pos(3, 0, 2), pos(3, 0, 2));
+        assert_eq!(drag_range(&l, Unit::Char, at, pos(1, 0, 4)), (pos(3, 0, 2), pos(1, 0, 4)));
+    }
+
+    #[test]
+    fn drawn_text_is_the_piece_text() {
+        // Offsets the text widgets report are offsets in the leaves' pieces.
+        let c = theme::c();
+        let blocks = parse(include_str!("../../../../docs/markdown-sample.md"));
+        let mut n = 0;
+        for b in &blocks {
+            if let Block::Paragraph(s) | Block::Heading(_, s) = b {
+                let len = text_len(s);
+                let parts = spans(s, &c, BODY_SIZE, false, &[(0, 1.min(len), true)], Some((len / 3, len / 2)));
+                let drawn: String = parts.iter().map(|s| s.text.as_ref()).collect();
+                assert_eq!(drawn, super::plain(s));
+                n += 1;
+            }
+            if let Block::Code(t) = b {
+                let drawn: String = mono_spans(t, &c, &[], Some((1, t.len()))).iter().map(|s| s.text.as_ref()).collect();
+                assert_eq!(&drawn, t);
+            }
+        }
+        assert!(n > 3);
+    }
+
     #[test]
     fn marks_split_spans() {
-        assert_eq!(cut(0, 10, &[]), vec![(0, 10, None)]);
-        assert_eq!(cut(0, 10, &[(2, 4, false), (6, 12, true)]), vec![
-            (0, 2, None),
-            (2, 4, Some(false)),
-            (4, 6, None),
-            (6, 10, Some(true))
+        assert_eq!(cut(0, 10, &[], None), vec![(0, 10, Look::Plain)]);
+        assert_eq!(cut(0, 10, &[(2, 4, false), (6, 12, true)], None), vec![
+            (0, 2, Look::Plain),
+            (2, 4, Look::Hit(false)),
+            (4, 6, Look::Plain),
+            (6, 10, Look::Hit(true))
+        ]);
+        // The selection over a match.
+        assert_eq!(cut(0, 10, &[(2, 4, false)], Some((3, 8))), vec![
+            (0, 2, Look::Plain),
+            (2, 3, Look::Hit(false)),
+            (3, 4, Look::Selected),
+            (4, 8, Look::Selected),
+            (8, 10, Look::Plain)
         ]);
         // Over two inlines: each gets its part of the match.
         let c = theme::c();
         let inlines = [plain("ab"), Inline { text: "cd".into(), style: Style { bold: true, ..Style::default() }, link: None }];
-        let s = spans(&inlines, &c, BODY_SIZE, false, &[(1, 3, true)]);
+        let s = spans(&inlines, &c, BODY_SIZE, false, &[(1, 3, true)], None);
         let texts: Vec<&str> = s.iter().map(|s| s.text.as_ref()).collect();
         assert_eq!(texts, ["a", "b", "c", "d"]);
         assert!(s[1].highlight.is_some());
