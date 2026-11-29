@@ -327,12 +327,37 @@ pub struct Doc {
     pub leaves: Vec<Leaf>,
     /// Leaf ranges (start, end exclusive) of the blocks with a copy button: code blocks and quotes.
     pub copyable: Vec<(usize, usize)>,
+    /// The headings of levels 1-3, in document order (the contents sidebar).
+    pub toc: Vec<TocEntry>,
 }
+
+/// A heading listed in the contents sidebar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TocEntry {
+    /// 1-3.
+    pub level: u8,
+    pub text: String,
+    /// Its leaf (an index of `Doc::leaves`).
+    pub leaf: usize,
+}
+
+/// Deepest heading level the contents sidebar lists.
+const TOC_LEVELS: u8 = 3;
+
+/// The sidebar is shown for documents with at least this many listed headings.
+pub(super) const TOC_MIN: usize = 2;
 
 pub(super) fn parse_doc(src: &str) -> Doc {
     let blocks = parse(src);
-    let (leaves, copyable) = leaves_and_ranges(&blocks);
-    Doc { blocks, leaves, copyable }
+    let flat = flatten(&blocks);
+    Doc { blocks, leaves: flat.out, copyable: flat.ranges, toc: flat.toc }
+}
+
+impl Doc {
+    /// Whether the contents sidebar is shown (when it is enabled).
+    pub(super) fn has_toc(&self) -> bool {
+        self.toc.len() >= TOC_MIN
+    }
 }
 
 fn plain(inlines: &[Inline]) -> String {
@@ -347,6 +372,8 @@ struct Flat {
     groups: usize,
     /// List marker for the next leaf (the first of a list item).
     marker: Option<String>,
+    /// Headings of levels 1-3.
+    toc: Vec<TocEntry>,
 }
 
 impl Flat {
@@ -367,7 +394,16 @@ impl Flat {
     fn blocks(&mut self, blocks: &[Block], depth: usize, group: Option<usize>) {
         for b in blocks {
             match b {
-                Block::Paragraph(s) | Block::Heading(_, s) => self.push(Kind::Text, vec![plain(s)], depth, group),
+                Block::Heading(level, s) => {
+                    let text = plain(s);
+                    if *level <= TOC_LEVELS && !text.trim().is_empty() {
+                        // On one line (a hard break in a heading is rare).
+                        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        self.toc.push(TocEntry { level: *level, text: line, leaf: self.out.len() });
+                    }
+                    self.push(Kind::Text, vec![text], depth, group);
+                }
+                Block::Paragraph(s) => self.push(Kind::Text, vec![plain(s)], depth, group),
                 Block::Code(t) => {
                     self.ranges.push((self.out.len(), self.out.len() + 1));
                     self.push(Kind::Code, vec![t.clone()], depth, group);
@@ -411,14 +447,15 @@ impl Flat {
 /// The selectable leaves of `blocks`, in document order.
 #[cfg(test)]
 pub(super) fn leaves(blocks: &[Block]) -> Vec<Leaf> {
-    leaves_and_ranges(blocks).0
+    flatten(blocks).out
 }
 
-/// The leaves, and the leaf ranges of the code blocks and quotes (copy buttons).
-fn leaves_and_ranges(blocks: &[Block]) -> (Vec<Leaf>, Vec<(usize, usize)>) {
+/// The leaves, the leaf ranges of the code blocks and quotes (copy
+/// buttons) and the headings of the contents sidebar.
+fn flatten(blocks: &[Block]) -> Flat {
     let mut flat = Flat::default();
     flat.blocks(blocks, 0, None);
-    (flat.out, flat.ranges)
+    flat
 }
 
 /// `hover` if it is a leaf of one of the `ranges` (a block with a copy
@@ -584,6 +621,179 @@ pub(super) fn scroll_target(at: Located, depth: f32) -> Option<f32> {
         point - at.view / 3.0
     };
     Some(want.clamp(0.0, max))
+}
+
+/// Id of the container around the heading that is leaf `leaf`.
+fn heading_id(leaf: usize) -> String {
+    format!("viewer-md-h{leaf}")
+}
+
+/// Where the headings of the contents sidebar are, for one layout of the
+/// view (pixels).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tops {
+    /// Top of each entry's heading in the scrollable's content (an entry's
+    /// heading that wasn't found gets the previous one's top).
+    pub tops: Vec<f32>,
+    /// Size of the whole content: the layout `tops` belong to.
+    pub width: f32,
+    pub content: f32,
+    /// Height of the visible area.
+    pub view: f32,
+}
+
+impl Tops {
+    /// Whether these were measured for content of this size.
+    pub(super) fn fits(&self, width: f32, content: f32) -> bool {
+        (self.width - width).abs() < 0.5 && (self.content - content).abs() < 0.5
+    }
+}
+
+/// Finds the headings of `toc` (as drawn by the last `view`) in the
+/// scrollable `scroll`.
+pub(super) fn heading_tops(scroll: iced::widget::scrollable::Id, toc: &[TocEntry]) -> iced::Task<Option<Tops>> {
+    use iced::advanced::widget::{self, operation, Operation};
+    use iced::Rectangle;
+    use std::collections::HashMap;
+
+    struct Measure {
+        scroll: widget::Id,
+        /// Heading container id to its entry.
+        ids: HashMap<widget::Id, usize>,
+        frame: Option<(Rectangle, Rectangle)>,
+        tops: Vec<Option<f32>>,
+    }
+
+    impl Operation<Option<Tops>> for Measure {
+        fn scrollable(
+            &mut self,
+            _state: &mut dyn operation::Scrollable,
+            id: Option<&widget::Id>,
+            bounds: Rectangle,
+            content: Rectangle,
+            _translation: iced::Vector,
+        ) {
+            if id == Some(&self.scroll) {
+                self.frame = Some((bounds, content));
+            }
+        }
+
+        fn container(
+            &mut self,
+            id: Option<&widget::Id>,
+            bounds: Rectangle,
+            operate_on_children: &mut dyn FnMut(&mut dyn Operation<Option<Tops>>),
+        ) {
+            if let (Some(k), Some((_, content))) = (id.and_then(|id| self.ids.get(id)), self.frame) {
+                self.tops[*k] = Some(bounds.y - content.y);
+                return;
+            }
+            operate_on_children(self);
+        }
+
+        fn finish(&self) -> operation::Outcome<Option<Tops>> {
+            let Some((view, content)) = self.frame else { return operation::Outcome::Some(None) };
+            let mut last = 0.0;
+            let tops = self
+                .tops
+                .iter()
+                .map(|t| {
+                    last = t.unwrap_or(last);
+                    last
+                })
+                .collect();
+            let (width, content, view) = (content.width, content.height, view.height);
+            operation::Outcome::Some(Some(Tops { tops, width, content, view }))
+        }
+    }
+
+    let ids = toc.iter().enumerate().map(|(k, e)| (widget::Id::new(heading_id(e.leaf)), k)).collect();
+    widget::operate(Measure { scroll: scroll.into(), ids, frame: None, tops: vec![None; toc.len()] })
+}
+
+/// How far (pixels) below the top of the view a heading jumped to from the
+/// sidebar is, and the heading of the section being read may be.
+pub(super) const TOC_MARGIN: f32 = 12.0;
+
+/// Scroll offset that puts entry `k`'s heading at the top of the view.
+pub(super) fn toc_jump(at: &Tops, k: usize) -> Option<f32> {
+    let top = *at.tops.get(k)?;
+    Some((top - TOC_MARGIN).clamp(0.0, (at.content - at.view).max(0.0)))
+}
+
+/// The entry of the section being read at scroll offset `offset`: the last
+/// heading at or above the top of the view (plus `TOC_MARGIN`). The entry
+/// last jumped to (`jumped`: it and the offset it scrolled to) stays
+/// current while the view is still there, though a heading near the end
+/// may not reach the top.
+pub(super) fn toc_current(tops: &[f32], offset: f32, jumped: Option<(usize, f32)>) -> Option<usize> {
+    if let Some((k, _)) = jumped.filter(|&(k, y)| k < tops.len() && (offset - y).abs() < 1.0) {
+        return Some(k);
+    }
+    // Twice the margin: a heading jumped to counts even if the scroll is off by a few pixels.
+    tops.partition_point(|&t| t <= offset + TOC_MARGIN * 2.0).checked_sub(1)
+}
+
+/// Width of the contents sidebar, and of the strip that reopens it when collapsed.
+pub(super) const TOC_W: f32 = 240.0;
+pub(super) const TOC_STRIP: f32 = 24.0;
+
+/// The contents sidebar: the headings, `current` highlighted, with a
+/// collapse button; or, when not `open`, a strip with a button to reopen
+/// it. Its right edge is a line.
+pub(super) fn toc_view(toc: &[TocEntry], current: Option<usize>, open: bool) -> Element<'static, Message> {
+    use iced::widget::{button, scrollable, tooltip};
+    let c = theme::c();
+    let toggle = |label: &'static str, tip: &'static str| -> Element<'static, Message> {
+        tooltip(
+            button(text(label).size(13).font(BODY).wrapping(Wrapping::None))
+                .on_press(Message::Viewer(ViewerMsg::MdTocToggle))
+                .padding([0, 6])
+                .style(theme::drive(false)),
+            container(text(tip).size(12)).padding([3, 8]).style(theme::drag_label),
+            tooltip::Position::Right,
+        )
+        .gap(4)
+        .into()
+    };
+    let line = container(Space::with_width(1)).width(1).height(Length::Fill).style(filled(c.border));
+    if !open {
+        let strip = container(toggle("»", "Contents (Ctrl+T)"))
+            .padding([6, 0])
+            .center_x(Length::Fixed(TOC_STRIP - 1.0))
+            .height(Length::Fill)
+            .style(filled(c.header));
+        return row![strip, line].into();
+    }
+    let head = row![
+        text("Contents").size(12).font(BODY).color(c.muted).wrapping(Wrapping::None),
+        Space::with_width(Length::Fill),
+        toggle("«", "Hide the contents (Ctrl+T)"),
+    ]
+    .align_y(iced::Alignment::Center)
+    .padding(Padding { top: 6.0, right: 6.0, bottom: 4.0, left: 12.0 });
+    let entries = Column::with_children(toc.iter().enumerate().map(|(k, e)| {
+        let now = current == Some(k);
+        let indent = 8.0 + 14.0 * f32::from(e.level.saturating_sub(1));
+        let color = if now || e.level < 3 { c.text } else { c.muted };
+        let font = if e.level == 1 { Font { weight: Weight::Semibold, ..BODY } } else { BODY };
+        let label = text(e.text.clone()).size(13).font(font).color(color).wrapping(Wrapping::None);
+        button(container(label).width(Length::Fill).clip(true))
+            .on_press(Message::Viewer(ViewerMsg::MdToc(k)))
+            .width(Length::Fill)
+            .padding(Padding { top: 3.0, right: 6.0, bottom: 3.0, left: indent })
+            .style(theme::side_entry(now))
+            .into()
+    }))
+    .spacing(1)
+    .padding(Padding { top: 0.0, right: 10.0, bottom: 8.0, left: 6.0 });
+    let list = scrollable(entries)
+        .direction(scrollable::Direction::Vertical(crate::scrollbar::bar()))
+        .style(crate::scrollbar::style)
+        .height(Length::Fill);
+    let side =
+        container(column![head, list]).width(Length::Fixed(TOC_W - 1.0)).height(Length::Fill).style(filled(c.header));
+    row![side, line].into()
 }
 
 /// Changes when the theme's colours do (the cached widgets use them).
@@ -845,7 +1055,9 @@ impl Ctx<'_> {
                 let top = if *level <= 2 { 10.0 } else { 6.0 };
                 let inner: Element<'static, Message> =
                     if *level <= 2 { column![title, hline(c)].spacing(4).into() } else { title };
-                container(self.leaf(i, inner, true)).padding(Padding { top, ..Padding::ZERO }).into()
+                let wrap = container(self.leaf(i, inner, true)).padding(Padding { top, ..Padding::ZERO });
+                // Found by `heading_tops` (the contents sidebar).
+                if *level <= TOC_LEVELS { wrap.id(container::Id::new(heading_id(i))).into() } else { wrap.into() }
             }
             Block::Code(code) => {
                 let i = self.take();
@@ -1179,5 +1391,48 @@ mod tests {
         assert_eq!(scroll_target(at(0.0, 1000.0, 0.0), 600.0), Some(500.0));
         let l = leaves(&parse("```\na\nb\nc\n```\n"));
         assert_eq!(hit_depth(&l, Hit { leaf: 0, piece: 0, start: 4, end: 5 }), 12.0 + 2.0 * CODE_SIZE * 1.5);
+    }
+
+    #[test]
+    fn toc_lists_headings_up_to_level_3() {
+        let doc = parse_doc(
+            "# Title\n\nIntro\n\n## Part *one*\n\n- item\n\n#### Deep\n\n### Sub `x`\n\n> ## Quoted\n\n\
+             ```\n# not a heading\n```\n\n#\n\n## Last\n",
+        );
+        let toc: Vec<_> = doc.toc.iter().map(|e| (e.level, e.text.as_str())).collect();
+        assert_eq!(toc, [(1, "Title"), (2, "Part one"), (3, "Sub x"), (2, "Quoted"), (2, "Last")]);
+        // Each entry's leaf is its heading.
+        for e in &doc.toc {
+            assert_eq!(doc.leaves[e.leaf].pieces, std::slice::from_ref(&e.text), "{e:?}");
+        }
+        assert_eq!(doc.toc.iter().map(|e| e.leaf).collect::<Vec<_>>(), [0, 2, 5, 6, 9]);
+        assert!(doc.has_toc());
+        assert!(!parse_doc("# Only one\n\ntext\n\n#### Deep\n").has_toc());
+    }
+
+    #[test]
+    fn toc_current_is_the_last_heading_above_the_top() {
+        let tops = [30.0, 400.0, 900.0, 1500.0];
+        // The first heading is lower than the margin: no section yet.
+        assert_eq!(toc_current(&tops, 0.0, None), None);
+        assert_eq!(toc_current(&tops, 10.0, None), Some(0));
+        assert_eq!(toc_current(&tops, 399.0, None), Some(1));
+        assert_eq!(toc_current(&tops, 899.0 - TOC_MARGIN * 2.0, None), Some(1));
+        assert_eq!(toc_current(&tops, 900.0 - TOC_MARGIN * 2.0, None), Some(2));
+        assert_eq!(toc_current(&tops, 5000.0, None), Some(3));
+        assert_eq!(toc_current(&[], 100.0, None), None);
+        // The entry jumped to stays current while the view is there (the
+        // last heading can't reach the top at the end of the file)...
+        assert_eq!(toc_current(&tops, 1200.0, Some((3, 1200.0))), Some(3));
+        // ...but not once it scrolls on.
+        assert_eq!(toc_current(&tops, 1150.0, Some((3, 1200.0))), Some(2));
+        assert_eq!(toc_current(&tops, 1200.0, Some((7, 1200.0))), Some(2));
+        // Jumping puts the heading just below the top, clamped to the content.
+        let at = Tops { tops: tops.to_vec(), width: 800.0, content: 2000.0, view: 600.0 };
+        assert_eq!(toc_jump(&at, 1), Some(400.0 - TOC_MARGIN));
+        assert_eq!(toc_jump(&at, 0), Some(30.0 - TOC_MARGIN));
+        assert_eq!(toc_jump(&at, 3), Some(1400.0));
+        assert_eq!(toc_jump(&at, 4), None);
+        assert!(at.fits(800.2, 2000.0) && !at.fits(700.0, 2000.0) && !at.fits(800.0, 2100.0));
     }
 }

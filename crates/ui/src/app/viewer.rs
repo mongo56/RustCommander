@@ -121,6 +121,8 @@ pub enum ViewerMsg {
     ZoomWheel(f32),
     Search(String),
     Find,
+    /// The find box's "Match case" checkbox.
+    ToggleCase,
     /// Left button pressed while the viewer shows a document (starts a selection over the body).
     Press,
     /// A link in rendered Markdown was clicked (its target).
@@ -134,6 +136,15 @@ pub enum ViewerMsg {
     MdCopiedOff(u64),
     /// Where the current find match's block of rendered Markdown is (for the load `seq`).
     MdLocated(u64, Option<markdown::Located>),
+    /// The rendered Markdown was scrolled or laid out again.
+    MdScrolled(scrollable::Viewport),
+    /// An entry of the contents sidebar was clicked (its index).
+    MdToc(usize),
+    /// Ctrl+T or the sidebar's button: collapse / expand the contents sidebar.
+    MdTocToggle,
+    /// Where the sidebar's headings are (for the load `seq`), and the entry
+    /// to scroll to then, if one was clicked.
+    MdTocTops(u64, Option<usize>, Option<markdown::Tops>),
 }
 
 /// A left press in rendered Markdown: where (body position), the block it
@@ -164,6 +175,14 @@ struct MdState {
     copy_gen: u64,
     /// A copy button took the left press that is about to reach `viewer_press`.
     skip_press: bool,
+    /// Scroll offset of the view (pixels), for the sidebar's current entry.
+    offset: f32,
+    /// Where the sidebar's headings are, for the layout they were measured
+    /// in; and the content size (width, height) a measuring runs for.
+    tops: Option<markdown::Tops>,
+    measuring: Option<(f32, f32)>,
+    /// The sidebar entry last jumped to and the offset it scrolled to.
+    jumped: Option<(usize, f32)>,
 }
 
 #[derive(Debug)]
@@ -364,6 +383,14 @@ impl App {
             ViewerMsg::ZoomWheel(lines) => return self.viewer_zoom_wheel(lines),
             ViewerMsg::Search(text) => self.viewer_search_input(text),
             ViewerMsg::Find => return self.viewer_submit(),
+            ViewerMsg::ToggleCase => {
+                if let Some(v) = self.screen.viewer_mut() {
+                    v.note = Some((toggle_case(v), Tone::Info));
+                    // The click took the focus from the find box: give it back.
+                    let focus = text_input::focus(search_input_id());
+                    return if v.rendered { Task::batch([focus, self.viewer_md_locate()]) } else { focus };
+                }
+            }
             ViewerMsg::Press => self.viewer_press(),
             ViewerMsg::Link(target) => return self.viewer_link(&target),
             ViewerMsg::MdEnter(leaf) => self.viewer_md_enter(leaf),
@@ -379,6 +406,10 @@ impl App {
                 }
             }
             ViewerMsg::MdLocated(seq, at) => return self.viewer_md_located(seq, at),
+            ViewerMsg::MdScrolled(viewport) => return self.viewer_md_scrolled(viewport),
+            ViewerMsg::MdToc(k) => return self.viewer_md_measure(Some(k)),
+            ViewerMsg::MdTocToggle => self.viewer_toc_toggle(),
+            ViewerMsg::MdTocTops(seq, jump, tops) => return self.viewer_md_tops(seq, jump, tops),
         }
         Task::none()
     }
@@ -500,6 +531,10 @@ impl App {
         let by = |dy: f32| scrollable::scroll_by(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y: dy });
         Some(match (named, typed) {
             _ if ctrl && (ch == Some("c") || named == Some(Named::Insert)) => self.viewer_md_copy(),
+            _ if ctrl && ch == Some("t") => {
+                self.viewer_toc_toggle();
+                Task::none()
+            }
             _ if ctrl && ch == Some("a") => {
                 let n = v.md.as_ref().map_or(0, |md| md.leaves.len());
                 if n > 0 {
@@ -515,18 +550,7 @@ impl App {
             }
             (Some(Named::F3), _) => self.viewer_find(!mods.shift()),
             (_, Some("c")) => {
-                v.case = !v.case;
-                let mut note = format!("Case-sensitive search {}", if v.case { "on" } else { "off" });
-                // Matches on show follow the new setting.
-                if v.mds.found.is_some() {
-                    let at = v.mds.hit.and_then(|k| v.mds.hits.get(k)).map(|h| (h.leaf, h.piece, h.start));
-                    md_search(v);
-                    let hits = &v.mds.hits;
-                    let next = at.map(|at| hits.partition_point(|h| (h.leaf, h.piece, h.start) < at));
-                    v.mds.hit = next.filter(|&k| k < hits.len());
-                    note += &format!(" · {} match{}", hits.len(), if hits.len() == 1 { "" } else { "es" });
-                }
-                v.note = Some((note, Tone::Info));
+                v.note = Some((toggle_case(v), Tone::Info));
                 return Some(self.viewer_md_locate());
             }
             (Some(Named::ArrowDown), _) => by(MD_STEP),
@@ -595,6 +619,67 @@ impl App {
         };
         match markdown::scroll_target(at, markdown::hit_depth(&md.leaves, *hit)) {
             Some(y) => scrollable::scroll_to(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y }),
+            None => Task::none(),
+        }
+    }
+
+    /// Width the contents sidebar (open or collapsed) takes at the left of
+    /// the body; 0 when not shown.
+    fn viewer_toc_width(&self, v: &Viewer) -> f32 {
+        match &v.md {
+            Some(md) if v.rendered && md.has_toc() => if self.md_toc { markdown::TOC_W } else { markdown::TOC_STRIP },
+            _ => 0.0,
+        }
+    }
+
+    /// Ctrl+T, or the sidebar's button: collapses / expands the contents
+    /// sidebar (remembered in the session).
+    fn viewer_toc_toggle(&mut self) {
+        let Some(v) = self.screen.viewer_mut() else { return };
+        if !v.md.as_ref().is_some_and(|md| md.has_toc()) {
+            v.note = Some(("No contents: the file has fewer than two headings".into(), Tone::Info));
+            return;
+        }
+        self.md_toc = !self.md_toc;
+    }
+
+    /// The rendered Markdown scrolled, or its layout changed: keeps the
+    /// offset, and measures the headings again for a new layout.
+    fn viewer_md_scrolled(&mut self, viewport: scrollable::Viewport) -> Task<Message> {
+        let open = self.md_toc;
+        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        v.mds.offset = viewport.absolute_offset().y;
+        let size = viewport.content_bounds().size();
+        let m = &v.mds;
+        let stale = !m.tops.as_ref().is_some_and(|t| t.fits(size.width, size.height));
+        if open && stale && m.measuring != Some((size.width, size.height)) {
+            v.mds.measuring = Some((size.width, size.height));
+            return self.viewer_md_measure(None);
+        }
+        Task::none()
+    }
+
+    /// Measures where the sidebar's headings are (after the view has drawn
+    /// them), then scrolls to entry `jump` if given.
+    fn viewer_md_measure(&self, jump: Option<usize>) -> Task<Message> {
+        let Some(v) = self.screen.viewer() else { return Task::none() };
+        let Some(md) = v.md.as_ref().filter(|md| v.rendered && md.has_toc()) else { return Task::none() };
+        let seq = v.seq;
+        markdown::heading_tops(markdown_scroll_id(), &md.toc)
+            .map(move |tops| Message::Viewer(ViewerMsg::MdTocTops(seq, jump, tops)))
+    }
+
+    fn viewer_md_tops(&mut self, seq: u64, jump: Option<usize>, tops: Option<markdown::Tops>) -> Task<Message> {
+        let Some(v) = self.screen.viewer_mut().filter(|v| v.seq == seq && v.rendered) else { return Task::none() };
+        v.mds.measuring = None;
+        let Some(tops) = tops else { return Task::none() };
+        let target = jump.and_then(|k| Some((k, markdown::toc_jump(&tops, k)?)));
+        v.mds.tops = Some(tops);
+        match target {
+            Some((k, y)) => {
+                v.mds.jumped = Some((k, y));
+                scrollable::scroll_to(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y })
+            }
             None => Task::none(),
         }
     }
@@ -768,6 +853,7 @@ impl App {
         ("Mouse drag, Shift+click", "Select text (hex mode: in the hex or the character column; rendered Markdown: whole blocks)"),
         ("Ctrl+C, Ctrl+Insert", "Copy the selection (hex column as hex digits; at most 16 MB; rendered Markdown: as plain text)"),
         ("Ctrl+A", "Select the whole file (rendered Markdown: all blocks)"),
+        ("Ctrl+T", "Rendered Markdown: show / hide the contents sidebar (headings; click one to go there)"),
         ("+, -, Ctrl+wheel", "Zoom an image in / out"),
         ("0, *", "Fit the image to the window"),
         ("Mouse drag", "Pan a zoomed image"),
@@ -902,10 +988,11 @@ impl App {
         let can_pan = self.viewer_can_pan();
         let view = self.viewer_body_size();
         let mouse = self.mouse;
+        let toc = self.screen.viewer().map_or(0.0, |v| self.viewer_toc_width(v));
         let Some(v) = self.screen.viewer_mut() else { return };
         if v.rendered && v.md.is_some() {
-            // Not over the body, or on the scrollbar.
-            let Some(p) = v.pointer.filter(|p| p.x < view.width - IMAGE_BAR) else { return };
+            // Not over the body, on the contents sidebar or on the scrollbar.
+            let Some(p) = v.pointer.filter(|p| p.x >= toc && p.x < view.width - IMAGE_BAR) else { return };
             let m = &mut v.mds;
             if std::mem::take(&mut m.skip_press) {
                 return;
@@ -1227,10 +1314,7 @@ impl App {
                 v.wrap = !v.wrap;
                 v.left = 0;
             }
-            (_, Some("c")) => {
-                v.case = !v.case;
-                v.note = Some((format!("Case-sensitive search {}", if v.case { "on" } else { "off" }), Tone::Info));
-            }
+            (_, Some("c")) => v.note = Some((toggle_case(v), Tone::Info)),
             (Some(Named::F7), _) | (_, Some("f" | "/")) => {
                 v.search = Some(v.query.clone());
                 return Task::batch([text_input::focus(search_input_id()), text_input::select_all(search_input_id())]);
@@ -1453,7 +1537,7 @@ impl App {
                 .into(),
                 Some(zoom) => zoomed_image(handle, *width as f32 * zoom, *height as f32 * zoom, zoom),
             },
-            Content::Loaded(Loaded::Doc(_)) if v.rendered && v.md.is_some() => markdown_body(v),
+            Content::Loaded(Loaded::Doc(_)) if v.rendered && v.md.is_some() => markdown_body(v, self.md_toc),
             Content::Loaded(Loaded::Doc(doc)) => self.text_body(v, doc),
         };
         let mut body = mouse_area(container(body).width(Length::Fill).height(Length::Fill).style(filled(theme::c().panel)));
@@ -1485,7 +1569,13 @@ impl App {
                             .padding(5)
                             .size(13)
                             .style(theme::input),
-                        text(if v.case { "Aa (C)" } else { "aa (C)" }).size(12).color(theme::c().muted),
+                        iced::widget::checkbox("Match case", v.case)
+                            .on_toggle(|_| Message::Viewer(ViewerMsg::ToggleCase))
+                            .size(14)
+                            .text_size(12),
+                        text("Enter / F3: next \u{b7} Shift+F3: previous \u{b7} Esc: close")
+                            .size(12)
+                            .color(theme::c().muted),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -1514,6 +1604,7 @@ impl App {
             (&["C"], "match case"),
             (&[], "drag select blocks"),
             (&["Ctrl+C"], "copy"),
+            (&["Ctrl+T"], "contents"),
             (&[], "click a link to open it"),
         ];
         const MARKDOWN: &[theme::Hint] = &[
@@ -1643,10 +1734,12 @@ impl App {
     }
 }
 
-/// The rendered Markdown of `v`, scrolling vertically. The widgets are
-/// built again only when the file, theme, block selection or find matches
-/// change, not on every redraw.
-fn markdown_body(v: &Viewer) -> Element<'_, Message> {
+/// The rendered Markdown of `v`, scrolling vertically, with the contents
+/// sidebar (`toc`: open, else collapsed to a strip) when it has headings.
+/// The widgets are built again only when the file, theme, block selection
+/// or find matches change, not on every redraw; the sidebar's when its
+/// current entry does.
+fn markdown_body(v: &Viewer, toc: bool) -> Element<'_, Message> {
     let Some(md) = &v.md else { return Space::new(Length::Fill, Length::Fill).into() };
     let m = &v.mds;
     // Rebuilt only when what it shows changes: not on pointer moves.
@@ -1654,16 +1747,39 @@ fn markdown_body(v: &Viewer) -> Element<'_, Message> {
     let hover = markdown::copy_hover(&md.copyable, m.hover);
     let key = (v.seq, Arc::as_ptr(md) as usize, markdown::theme_key(), sel, m.generation, m.hit, hover, m.copied);
     let marks = markdown::Marks { sel, hits: &m.hits, current: m.hit, hover, copied: m.copied };
-    scrollable::Scrollable::new(lazy(key, move |_| markdown::view(&md.blocks, marks)))
+    let body = scrollable::Scrollable::new(lazy(key, move |_| markdown::view(&md.blocks, marks)))
         .id(markdown_scroll_id())
         .direction(Direction::Vertical(scrollbar::bar()))
         .style(scrollbar::style)
+        .on_scroll(|viewport| Message::Viewer(ViewerMsg::MdScrolled(viewport)))
         .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        .height(Length::Fill);
+    if !md.has_toc() {
+        return body.into();
+    }
+    let current = m.tops.as_ref().filter(|_| toc).and_then(|t| markdown::toc_current(&t.tops, m.offset, m.jumped));
+    let key = (Arc::as_ptr(md) as usize, markdown::theme_key(), toc, current);
+    let side = lazy(key, move |_| markdown::toc_view(&md.toc, current, toc));
+    row![side, body].height(Length::Fill).into()
 }
 
 /// Finds all matches of the query in the rendered Markdown of `v` (none current yet).
+/// Flips case-sensitive search; in rendered Markdown the matches on show
+/// follow the new setting. Returns the note to show.
+fn toggle_case(v: &mut Viewer) -> String {
+    v.case = !v.case;
+    let mut note = format!("Case-sensitive search {}", if v.case { "on" } else { "off" });
+    if v.rendered && v.mds.found.is_some() {
+        let at = v.mds.hit.and_then(|k| v.mds.hits.get(k)).map(|h| (h.leaf, h.piece, h.start));
+        md_search(v);
+        let hits = &v.mds.hits;
+        let next = at.map(|at| hits.partition_point(|h| (h.leaf, h.piece, h.start) < at));
+        v.mds.hit = next.filter(|&k| k < hits.len());
+        note += &format!(" · {} match{}", hits.len(), if hits.len() == 1 { "" } else { "es" });
+    }
+    note
+}
+
 fn md_search(v: &mut Viewer) {
     let Some(md) = &v.md else { return };
     v.mds.hits = markdown::find(&md.leaves, &v.query, v.case);

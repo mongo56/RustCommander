@@ -38,7 +38,7 @@ with a modern, minimalist look. Written in Rust with [iced](https://iced.rs).
 **Viewer (F3)**
 - Text, hex and image modes, find, word wrap, zoom and pan
 - Streams huge files; mouse selection and copy
-- Markdown files (.md) are shown rendered (key 5; 1 shows the source): headings, lists, task lists, tables, code blocks and quotes; find marks the matches in place, whole blocks can be selected and copied, links open in the browser or, for other .md files, in the viewer
+- Markdown files (.md) are shown rendered (key 5; 1 shows the source): headings, lists, task lists, tables, code blocks and quotes; find marks the matches in place, a contents sidebar lists the headings (Ctrl+T hides it), whole blocks can be selected and copied, links open in the browser or, for other .md files, in the viewer
 - Enter on a .md file opens it in the viewer ("Markdown in the viewer" setting)
 
 **Archives**
@@ -106,6 +106,7 @@ with a modern, minimalist look. Written in Rust with [iced](https://iced.rs).
 | F2 / Shift+F6 | Rename |
 | F3 / F4 / Shift+F4 | View / edit / edit new file |
 | 1 / 3 / 5 (viewing a text file) | Text / hex / rendered Markdown |
+| Ctrl+T (viewing rendered Markdown) | Show / hide the contents sidebar |
 | F5 / F6 | Copy / move to the other panel |
 | F7 | New folder |
 | F8 / Del | Delete to recycle bin |

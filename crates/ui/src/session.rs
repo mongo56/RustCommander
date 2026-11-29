@@ -62,6 +62,9 @@ pub struct Session {
     /// Ctrl+wheel over the panels).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub panel_zoom: i32,
+    /// The viewer's contents sidebar of rendered Markdown is collapsed (Ctrl+T).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_markdown_toc: bool,
     /// Editor setting from older versions; read once to seed `config.toml`.
     #[serde(default, skip_serializing)]
     pub editor: String,
@@ -224,6 +227,7 @@ mod tests {
             skipped_update: Some("0.9.1".into()),
             terminal_zoom: -2,
             panel_zoom: 3,
+            hide_markdown_toc: true,
             split: 0.3,
             du_split: 0.65,
             columns: [45.0, 95.0, 150.0],
@@ -247,6 +251,9 @@ mod tests {
         assert_eq!(back.panel_zoom, 3);
         let unzoomed = toml::to_string_pretty(&Session { panel_zoom: 0, ..back.clone() }).unwrap();
         assert!(!unzoomed.contains("panel_zoom"), "{unzoomed}");
+        assert!(back.hide_markdown_toc);
+        let shown = toml::to_string_pretty(&Session { hide_markdown_toc: false, ..back.clone() }).unwrap();
+        assert!(!shown.contains("markdown_toc"), "{shown}");
         // Compare options not yet moved to config.toml are kept...
         assert_eq!(back.compare, session.compare);
         // ...and dropped once they were.

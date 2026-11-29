@@ -262,6 +262,8 @@ pub struct App {
     term_zoom: i32,
     /// Text size steps of the panels' file lists (`zoom_panels`; session).
     panel_zoom: i32,
+    /// The viewer's contents sidebar of rendered Markdown is open (Ctrl+T; session).
+    md_toc: bool,
     /// The grids' cell size and faces per font size (`term_metrics_at`),
     /// measured on first use; emptied when the font or its size changes.
     term_metrics: std::cell::RefCell<Vec<(u32, term::Metrics)>>,
@@ -800,6 +802,7 @@ impl App {
             term_blink: term::Blink::default(),
             term_zoom: session.as_ref().map_or(0, |s| s.terminal_zoom),
             panel_zoom: session.as_ref().map_or(0, |s| s.panel_zoom.clamp(*view::PANEL_ZOOMS.start(), *view::PANEL_ZOOMS.end())),
+            md_toc: session.as_ref().is_none_or(|s| !s.hide_markdown_toc),
             term_metrics: Default::default(),
             term_tabs: Vec::new(),
             next_term_id: 1,
@@ -3869,6 +3872,7 @@ impl App {
             skipped_update: self.skipped_update.clone(),
             terminal_zoom: self.term_zoom,
             panel_zoom: self.panel_zoom,
+            hide_markdown_toc: !self.md_toc,
             split: self.split,
             du_split: self.du_split,
             columns: self.columns,
