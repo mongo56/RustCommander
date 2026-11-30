@@ -32,7 +32,7 @@ impl App {
                 (menu.selected, n + 1 + usize::from(menu.naming.is_some() && !menu.renaming))
             }
             Some(Dialog::History { selected }) => (*selected, self.panel(self.active).history().0.len()),
-            Some(Dialog::Palette(p)) => (p.selected, p.shown.len()),
+            Some(Dialog::Palette(p)) => (p.selected, p.lines.len()),
             _ => return Task::none(),
         };
         let y = if rows > 1 { (selected as f32 / (rows - 1) as f32).min(1.0) } else { 0.0 };
