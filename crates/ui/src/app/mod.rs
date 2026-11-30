@@ -268,11 +268,22 @@ pub struct App {
     /// The grids' cell size and faces per font size (`term_metrics_at`),
     /// measured on first use; emptied when the font or its size changes.
     term_metrics: std::cell::RefCell<Vec<(u32, term::Metrics)>>,
-    /// The sidebar's entries: each holds one or more of `terms` in split panes.
+    /// The terminal tabs: each holds one or more of `terms` in split panes.
     term_tabs: Vec<term::TermTab>,
     next_term_id: u64,
     /// The terminal shown last (F9 shows it again).
     term_last: Option<u64>,
+    /// The drop-down terminal (`DropTerminal`, `term_drop.rs`): the terminal
+    /// it shows while it is down over the panels (also while sliding).
+    term_drop: Option<u64>,
+    /// The drop-down has the keys (else the panels under it do).
+    term_drop_keys: bool,
+    /// Its height, a share of the window's (session).
+    term_drop_h: f32,
+    /// The slide in progress: when it started, and whether it opens.
+    term_slide: Option<(Instant, bool)>,
+    /// The drop-down's bottom edge is being dragged.
+    term_drop_drag: bool,
     /// (folder, name): put the cursor on `name` once a background listing
     /// of `folder` arrives (after a job on a server).
     focus_after_listing: Vec<(PathBuf, String)>,
@@ -382,7 +393,7 @@ enum Dialog {
     ShareLogin(Box<share_login::ShareLogin>),
     /// Split `src` (`size` bytes) into parts in `target` (`split.rs`); `input`: the part size.
     Split { src: PathBuf, size: u64, target: PathBuf, input: String },
-    /// Closing terminals `ids` (one, or a sidebar entry's split panes) while `program` runs in them.
+    /// Closing terminals `ids` (one, or a tab's split panes) while `program` runs in them.
     CloseTerm { ids: Vec<u64>, program: String },
     /// Quitting while terminals run.
     QuitTerms,
@@ -530,7 +541,8 @@ struct RunningJob {
 pub enum Message {
     /// Key press with the text it produced; `bool` is true if a widget
     /// (e.g. a text input) already used it.
-    Key(keyboard::Key, keyboard::Modifiers, Option<String>, bool),
+    /// The physical key comes along for bindings by place (`keymap::physical_name`).
+    Key(keyboard::Key, keyboard::key::Physical, keyboard::Modifiers, Option<String>, bool),
     /// A key was released (tracked so a leaked Enter's repeats can be dropped).
     KeyReleased(keyboard::Key),
     /// The window gained focus.
@@ -808,6 +820,11 @@ impl App {
             term_tabs: Vec::new(),
             next_term_id: 1,
             term_last: None,
+            term_drop: None,
+            term_drop_keys: false,
+            term_drop_h: session.as_ref().and_then(|s| s.terminal_drop).map_or(term::DROP_DEFAULT_H, term::drop_clamp_h),
+            term_slide: None,
+            term_drop_drag: false,
             focus_after_listing: Vec::new(),
             rename_opts: rc_core::rename::Options::default(),
             rename_undo: Vec::new(),
@@ -855,9 +872,15 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
             event::listen_with(|event, status, _window| match event {
-                Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. }) => Some(
-                    Message::Key(key, modifiers, text.map(|t| t.to_string()), status == event::Status::Captured),
-                ),
+                Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, modifiers, text, .. }) => {
+                    Some(Message::Key(
+                        key,
+                        physical_key,
+                        modifiers,
+                        text.map(|t| t.to_string()),
+                        status == event::Status::Captured,
+                    ))
+                }
                 Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) => Some(Message::KeyReleased(key)),
                 Event::Window(window::Event::Focused) => Some(Message::WindowFocused),
                 Event::Window(window::Event::Unfocused) => Some(Message::WindowUnfocused),
@@ -899,6 +922,7 @@ impl App {
         if self.drag.is_some()
             || self.sweep.is_some()
             || self.split_drag
+            || self.term_drop_drag
             || self.column_drag.is_some()
             || self.viewer_tracks_mouse()
             || self.tree_tracks_mouse()
@@ -933,9 +957,10 @@ impl App {
         subs.push(watch::folders(dirs).map(Message::FsChanged));
         // Each built-in terminal's output, shown or not.
         subs.extend(self.terms.iter().map(term::TermSession::events));
-        // Their shells' folders and programs, for the sidebar.
+        // Their shells' folders and programs, for the tabs.
         subs.extend(term::poll_info(&self.terms));
         subs.extend(self.blink_ticks());
+        subs.extend(self.slide_ticks());
         Subscription::batch(subs)
     }
 
@@ -988,7 +1013,7 @@ impl App {
         self.sync_grids();
         match message {
             Message::Thumb(key, handle) => self.thumb_done(key, handle),
-            Message::Key(key, mods, text, captured) => return self.on_key(key, mods, text, captured),
+            Message::Key(key, physical, mods, text, captured) => return self.on_key(key, physical, mods, text, captured),
             Message::KeyReleased(key) => {
                 if let keyboard::Key::Named(Named::Enter) = key {
                     self.leaked_enter = false;
@@ -1188,6 +1213,7 @@ impl App {
                     }
                 }
                 self.column_dragged(position.x);
+                self.term_drop_dragged(position.y);
                 self.tree_mouse_moved();
                 let pan = self.viewer_mouse_moved();
                 let sweep = self.sweep_moved(position);
@@ -1225,6 +1251,7 @@ impl App {
                     self.sync_grids();
                 }
                 self.column_drag = None;
+                self.term_drop_drag = false;
                 if !right {
                     self.viewer_release();
                     if self.tree_tracks_mouse() {
@@ -1319,15 +1346,14 @@ impl App {
                 // can hide our drop menu or Copy dialog: come to the front
                 // first (winit's focus gets past Windows' foreground lock).
                 let focus = window::get_oldest().and_then(window::gain_focus);
-                if position.is_some_and(|(x, _)| self.tree_visible() && x < self.panels_x()) {
-                    return focus.chain(self.tree_drop_external(sources));
-                }
-                if position.is_some_and(|(x, _)| self.term_side_w() > 0.0 && x >= self.area_width()) {
-                    return focus;
-                }
-                if matches!(self.screen, Some(Screen::Term(_))) {
+                // On the terminal (whole window, or the drop-down down to its bottom edge).
+                let on_drop = self.drop_bottom().is_some_and(|bottom| position.is_some_and(|(_, y)| y < bottom));
+                if matches!(self.screen, Some(Screen::Term(_))) || on_drop {
                     self.term_drop(&sources);
                     return focus;
+                }
+                if position.is_some_and(|(x, _)| self.tree_visible() && x < self.panels_x()) {
+                    return focus.chain(self.tree_drop_external(sources));
                 }
                 let side = position.map(|(x, _)| usize::from(x >= self.split_x())).unwrap_or(self.active);
                 self.focus_panel(side);
@@ -1670,6 +1696,7 @@ impl App {
     fn on_key(
         &mut self,
         key: keyboard::Key,
+        physical: keyboard::key::Physical,
         mods: keyboard::Modifiers,
         text: Option<String>,
         captured: bool,
@@ -1723,6 +1750,23 @@ impl App {
             }
             return Task::none();
         }
+        // Keys bound by their place (the key left of 1 slides the terminal
+        // down or up): over the panels and terminals, not while typing in a box.
+        if !captured && self.dialog.is_none() && matches!(self.screen, None | Some(Screen::Term(_))) {
+            if let Some(cmd) = self.keymap.command_physical(&physical, mods) {
+                // On some layouts (Slovenian: `¸`) the key is a dead key that
+                // would otherwise change the next letter typed.
+                rc_platform::clear_dead_key();
+                return self.run(cmd);
+            }
+        }
+        // The drop-down terminal with the keys gets them all (like the full-window one).
+        if self.screen.is_none() && self.dialog.is_none() && self.drop_keys_term().is_some() {
+            if named.is_some_and(is_modifier_key) {
+                return Task::none();
+            }
+            return self.term_key(&key, mods, text.as_deref());
+        }
         // (A dialog over a terminal or the disk usage tool gets the keys itself.)
         let dialog_over = self.dialog.is_some() && (self.screen.term().is_some() || self.screen.disk_usage().is_some());
         if self.screen.is_some() && !dialog_over {
@@ -1731,7 +1775,7 @@ impl App {
             }
             return match self.screen {
                 Some(Screen::Help(_)) => self.help_key(named, &key, mods, text.as_deref()),
-                Some(Screen::Settings(_)) => self.settings_key(named, &key, mods, text.as_deref(), captured),
+                Some(Screen::Settings(_)) => self.settings_key(named, &key, &physical, mods, text.as_deref(), captured),
                 Some(Screen::MultiRename(_)) => self.multi_rename_key(named, &key, mods, captured),
                 Some(Screen::Find(_)) => self.find_key(named, &key, mods, captured),
                 Some(Screen::Sync(_)) => self.sync_key(named, &key, mods),
@@ -2083,6 +2127,7 @@ impl App {
             Pack => return self.open_pack(),
             Unpack => return self.open_unpack(),
             InternalTerminal => return self.open_term(),
+            DropTerminal => return self.toggle_drop(),
             ToggleTerminal => return self.toggle_term(),
             NewTerminal => return self.new_term(),
             NextTerminal | PrevTerminal => {
@@ -2104,7 +2149,7 @@ impl App {
                     TerminalZoomOut => Some(-1),
                     _ => None,
                 };
-                if self.screen.is_some() {
+                if self.screen.is_some() || self.drop_keys_term().is_some() {
                     return self.zoom_term(None, step);
                 }
                 self.zoom_panels(step);
@@ -3028,6 +3073,10 @@ impl App {
             }
             return Task::none();
         }
+        // On the drop-down terminal: the paths are typed there, like a drop from Explorer.
+        if self.mouse_over_drop() {
+            return self.drag_to_term(&drag.sources);
+        }
         if self.tree_under_mouse() {
             return self.tree_drop_files(drag.side, &drag.sources);
         }
@@ -3180,7 +3229,7 @@ impl App {
     /// under the mouse, else the other panel's folder. `None` means "no
     /// valid target" (e.g. back onto the same panel).
     fn drop_target(&self, drag: &Drag) -> Option<PathBuf> {
-        if self.tree_under_mouse() {
+        if self.tree_under_mouse() || self.mouse_over_drop() {
             return None;
         }
         let side = self.side_under_mouse();
@@ -3872,6 +3921,7 @@ impl App {
             recent_commands: self.recent_commands.iter().map(|c| c.id().to_owned()).collect(),
             skipped_update: self.skipped_update.clone(),
             terminal_zoom: self.term_zoom,
+            terminal_drop: (self.term_drop_h != term::DROP_DEFAULT_H).then_some(self.term_drop_h),
             panel_zoom: self.panel_zoom,
             hide_markdown_toc: !self.md_toc,
             split: self.split,

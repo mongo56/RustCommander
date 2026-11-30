@@ -175,20 +175,26 @@ commands! {
         Pack => "cm_PackFiles", "Pack the selected files into a zip archive in the other panel", "Pack";
         /// Unpack the selected archives into the other panel (Alt+F9).
         Unpack => "cm_UnpackFiles", "Unpack the selected archives (zip, 7z, tar, gz) into the other panel", "Unpack";
-        /// Open the built-in terminal in the active panel's folder (F9), or
-        /// show the one already running.
-        InternalTerminal => "cm_InternalTerminal", "Open a built-in terminal in this folder (the \"builtin_shell\" setting)", "Term";
-        /// Switch between the panels and the built-in terminal (Ctrl+Shift+F9);
-        /// the one key the terminal doesn't pass on to the shell.
-        ToggleTerminal => "cm_ToggleTerminal", "Switch between the panels and the built-in terminal (it keeps running)", "Switch";
+        /// Show the built-in terminal in the whole window (F9): the one used
+        /// last, or a new one in the active panel's folder.
+        InternalTerminal => "cm_InternalTerminal",
+            "Show the built-in terminal in the whole window (starts one in this folder if none runs; the \"builtin_shell\" setting)", "Term";
+        /// Slide the built-in terminal down over the panels, or up again (the
+        /// key left of 1, bound by its place on the keyboard: Shift+it still
+        /// types its character in a terminal).
+        DropTerminal => "cm_DropTerminal",
+            "Slide the built-in terminal down over the panels, or hide it again (starts one in this folder if none runs)", "DropTerm";
+        /// Switch between the panels and the built-in terminal in the whole
+        /// window (Ctrl+Shift+F9).
+        ToggleTerminal => "cm_ToggleTerminal", "Switch between the panels and the built-in terminal in the whole window (it keeps running)", "Switch";
         /// Open another built-in terminal in the active panel's folder (the
-        /// "+" of the sidebar; Ctrl+Shift+T).
+        /// "+" of the terminal tabs; Ctrl+Shift+T).
         NewTerminal => "cm_NewTerminal", "Open another built-in terminal in this folder", "NewTerm";
-        /// Next entry of the terminal sidebar: Files, terminal 1, 2, ... and
-        /// round again (Ctrl+Shift+Down).
-        NextTerminal => "cm_NextTerminal", "Show the next entry of the terminal sidebar (Files, terminal 1, 2, ...)", "NextTerm";
-        /// Previous entry of the terminal sidebar (Ctrl+Shift+Up).
-        PrevTerminal => "cm_PrevTerminal", "Show the previous entry of the terminal sidebar", "PrevTerm";
+        /// Show the next built-in terminal, round again after the last
+        /// (Ctrl+Shift+Down); with none shown, the drop-down terminal.
+        NextTerminal => "cm_NextTerminal", "Show the next built-in terminal (terminal 1, 2, ...)", "NextTerm";
+        /// Show the previous built-in terminal (Ctrl+Shift+Up).
+        PrevTerminal => "cm_PrevTerminal", "Show the previous built-in terminal", "PrevTerm";
         /// End the shown built-in terminal and close it (Ctrl+Shift+W).
         CloseTerminal => "cm_CloseTerminal", "End the shown built-in terminal and close it", "CloseTerm";
         /// Show the folder the shown (or last used) built-in terminal is in in the active panel and return to the panels.
@@ -199,7 +205,7 @@ commands! {
         SendFolderToTerminal => "cm_SendFolderToTerminal",
             "Change the built-in terminal's folder to the folder selected in the panel", "ToTerm";
         /// Split the focused built-in terminal: another shell to its right, in
-        /// its current folder, in the same sidebar entry (Ctrl+Shift+E).
+        /// its current folder, in the same tab (Ctrl+Shift+E).
         SplitTerminalRight => "cm_SplitTerminalRight",
             "Split the built-in terminal: another shell to the right, in the same folder", "SplitRight";
         /// Split the focused built-in terminal: another shell below it (Ctrl+Shift+O).

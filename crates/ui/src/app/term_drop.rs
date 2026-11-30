@@ -1,0 +1,458 @@
+//! The drop-down terminal (`DropTerminal`, by default the key left of 1):
+//! the built-in terminal slides down from the top over the panels and up
+//! again, like the console of old games. The panels under it stay usable: a
+//! press there gives them the keys, a press in the terminal gives them back
+//! (`PressProbe`). With the `terminal_dropdown_push` setting it pushes the
+//! panels down instead of covering them. Its bottom edge drags to set its
+//! height (kept in the session).
+//!
+//! It shows the same terminals and tabs as the whole-window terminal (F9);
+//! `App::term_drop` names the one shown, like `Screen::Term` does for the
+//! whole window (only one of them is set). While no terminal is shown, the
+//! status line has a badge per tab, coloured when one wants attention.
+//!
+//! A child module of `term.rs` (its private parts are used here).
+
+use super::*;
+use crate::press_probe::PressProbe;
+use iced::widget::{column, opaque, stack};
+use iced::Padding;
+
+/// Height of the drop-down as a share of the window's, at first and after
+/// a session without a stored one; and the range it can be dragged within.
+pub(in crate::app) const DEFAULT_H: f32 = 0.5;
+const MIN_H: f32 = 0.15;
+const MAX_H: f32 = 0.9;
+/// How long a slide down or up takes (setting `terminal_dropdown_slide`).
+const SLIDE: Duration = Duration::from_millis(140);
+/// Height of the draggable bottom edge.
+const EDGE_H: f32 = 6.0;
+
+/// A stored height, kept within the range.
+pub(in crate::app) fn clamp_h(h: f32) -> f32 {
+    if h.is_finite() { h.clamp(MIN_H, MAX_H) } else { DEFAULT_H }
+}
+
+/// How far down a slide that started `elapsed` ago is (0 = up, 1 = down),
+/// eased out (fast start, soft stop).
+fn slide_at(elapsed: Duration, opening: bool) -> f32 {
+    let t = (elapsed.as_secs_f32() / SLIDE.as_secs_f32()).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t).powi(3);
+    if opening { eased } else { 1.0 - eased }
+}
+
+/// The start time of a slide the other way that begins where one started at
+/// `start` (in the direction `opening`) is now, so reversing doesn't jump.
+fn reversed_start(start: Instant, now: Instant) -> Instant {
+    let done = now.saturating_duration_since(start).min(SLIDE);
+    now.checked_sub(SLIDE - done).unwrap_or(now)
+}
+
+impl App {
+    /// The terminal shown: in the whole window, else in the drop-down (also
+    /// while another tool covers it or it slides up).
+    pub(in crate::app) fn shown_term(&self) -> Option<u64> {
+        match &self.screen {
+            Some(Screen::Term(id)) => Some(*id),
+            _ => self.term_drop,
+        }
+    }
+
+    /// The drop-down's terminal when it has the keys.
+    pub(in crate::app) fn drop_keys_term(&self) -> Option<u64> {
+        self.term_drop.filter(|_| self.term_drop_keys && self.screen.is_none() && !self.drop_closing())
+    }
+
+    /// The terminal that gets the keys: the whole-window one, or the
+    /// drop-down's while it has them.
+    pub(in crate::app) fn keys_term(&self) -> Option<u64> {
+        match &self.screen {
+            Some(Screen::Term(id)) => Some(*id),
+            _ => self.drop_keys_term(),
+        }
+    }
+
+    /// The drop-down is sliding up.
+    pub(in crate::app) fn drop_closing(&self) -> bool {
+        matches!(self.term_slide, Some((_, false)))
+    }
+
+    /// `DropTerminal`: slides the terminal down over the panels (the one
+    /// used last; a new one in the active panel's folder if none runs), or
+    /// up again. From the whole-window terminal: the same terminal in the
+    /// drop-down.
+    pub(in crate::app) fn toggle_drop(&mut self) -> Task<Message> {
+        self.leave_edits();
+        match self.screen {
+            Some(Screen::Term(id)) => {
+                self.screen = None;
+                self.show_drop(id, false);
+                return Task::none();
+            }
+            None => {}
+            _ => return Task::none(),
+        }
+        if self.term_drop.is_some() && !self.drop_closing() {
+            self.hide_drop();
+            return Task::none();
+        }
+        let last = self
+            .term_drop
+            .or(self.term_last)
+            .filter(|&id| self.term(id).is_some())
+            .or(self.terms.first().map(|t| t.id));
+        match last {
+            Some(id) => {
+                self.show_drop(id, true);
+                Task::none()
+            }
+            // `spawn_term` shows it here (`show_in_place`).
+            None => self.new_term(),
+        }
+    }
+
+    /// Shows the tab holding terminal `id` in the drop-down, focused and
+    /// with the keys; it slides down if it was up and `slide`.
+    pub(in crate::app) fn show_drop(&mut self, id: u64, slide: bool) {
+        if !self.focus_term(id) {
+            return;
+        }
+        if self.screen.term().is_some() {
+            self.screen = None;
+        }
+        let now = Instant::now();
+        self.term_slide = match self.term_slide {
+            // Sliding up: back down from where it is.
+            Some((start, false)) => Some((reversed_start(start, now), true)),
+            Some(opening) => Some(opening),
+            None if self.term_drop.is_none() && slide && self.config.terminal_dropdown_slide => Some((now, true)),
+            None => None,
+        };
+        self.term_drop = Some(id);
+        self.term_drop_keys = true;
+        self.sync_term_visible();
+    }
+
+    /// Slides the drop-down up (the terminal keeps running); the panels get the keys.
+    pub(in crate::app) fn hide_drop(&mut self) {
+        if self.term_drop.is_none() {
+            return;
+        }
+        self.term_drop_keys = false;
+        let now = Instant::now();
+        match self.term_slide {
+            Some((_, false)) => {}
+            Some((start, true)) => self.term_slide = Some((reversed_start(start, now), false)),
+            None if self.config.terminal_dropdown_slide && self.screen.is_none() => self.term_slide = Some((now, false)),
+            None => self.finish_hide_drop(),
+        }
+        self.sync_term_visible();
+    }
+
+    /// The drop-down is up: its terminals are hidden.
+    fn finish_hide_drop(&mut self) {
+        self.term_drop = None;
+        self.term_slide = None;
+        self.term_drop_drag = false;
+        self.sync_term_visible();
+    }
+
+    /// A frame of a slide: ends it once its time is up.
+    pub(in crate::app) fn slide_tick(&mut self) {
+        let Some((start, opening)) = self.term_slide else { return };
+        if start.elapsed() >= SLIDE {
+            self.term_slide = None;
+            if !opening {
+                self.finish_hide_drop();
+            }
+        }
+    }
+
+    /// A message per frame while the drop-down slides.
+    pub(in crate::app) fn slide_ticks(&self) -> Option<Subscription<Message>> {
+        self.term_slide.map(|_| window::frames().map(|_| Message::Term(TermMsg::SlideTick)))
+    }
+
+    /// A press in the drop-down (`on`) or the panels under it.
+    pub(in crate::app) fn drop_focus(&mut self, on: bool) {
+        if self.term_drop.is_none() || self.screen.is_some() || self.drop_closing() || self.term_drop_keys == on {
+            return;
+        }
+        if on {
+            self.leave_edits();
+        }
+        self.term_drop_keys = on;
+        self.sync_term_focus();
+    }
+
+    /// The mouse moved to window y while maybe dragging the bottom edge.
+    pub(in crate::app) fn term_drop_dragged(&mut self, y: f32) {
+        if self.term_drop_drag {
+            self.term_drop_h = clamp_h(y / self.window_height.max(1.0));
+        }
+    }
+
+    /// Window y of the drop-down's bottom edge while it is shown over the
+    /// panels (files dropped above it go to the terminal).
+    pub(in crate::app) fn drop_bottom(&self) -> Option<f32> {
+        (self.term_drop.is_some() && self.screen.is_none() && !self.drop_closing())
+            .then(|| (self.window_height * self.term_drop_h).round())
+    }
+
+    /// The mouse is over the drop-down terminal (where it covers the panels).
+    pub(in crate::app) fn mouse_over_drop(&self) -> bool {
+        self.drop_bottom().is_some_and(|bottom| self.mouse.y < bottom)
+    }
+
+    /// Files dragged from a panel onto the drop-down: their paths go to
+    /// its terminal as a paste (quoted where needed), which gets the keys.
+    /// Only local files: paths inside archives or on servers mean nothing to a shell.
+    pub(in crate::app) fn drag_to_term(&mut self, sources: &[PathBuf]) -> Task<Message> {
+        if sources.iter().any(|p| vfs::is_virtual(p)) {
+            self.error("Only paths of local files can go to the terminal: copy them to a local folder first (F5)");
+            return Task::none();
+        }
+        self.term_drop(sources);
+        if let Some(id) = self.term_drop {
+            self.show_drop(id, false);
+        }
+        Task::none()
+    }
+
+    /// The panels' screen with the drop-down over it (or above it), when it is down.
+    pub(in crate::app) fn with_drop<'a>(&'a self, files: Element<'a, Message>) -> Element<'a, Message> {
+        let Some(id) = self.term_drop else { return files };
+        let c = theme::c();
+        let full_h = (self.window_height * self.term_drop_h).round();
+        let shown = self.term_slide.map_or(1.0, |(start, opening)| slide_at(start.elapsed(), opening));
+        let h = (full_h * shown).round().max(0.0);
+        // The bottom edge: a grab strip with a line in the accent colour (border while the panels have the keys).
+        let line = if self.drop_keys_term().is_some() { c.accent } else { c.border };
+        let edge = mouse_area(
+            column![
+                Space::new(Length::Fill, Length::Fixed(EDGE_H - 2.0)),
+                container(Space::new(Length::Fill, Length::Fixed(2.0))).width(Length::Fill).style(filled(line)),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fixed(EDGE_H)),
+        )
+        .on_press(Message::Term(TermMsg::DropEdge))
+        .interaction(mouse::Interaction::ResizingVertically);
+        let body = container(column![self.term_tabs_view(false), self.term_body(id), container(edge).style(filled(c.bg))])
+            .width(Length::Fill)
+            .height(Length::Fixed(h))
+            .clip(true)
+            .style(filled(c.bg));
+        let drop = PressProbe::new(opaque(body), Message::Term(TermMsg::DropFocus(true)));
+        let files = PressProbe::new(files, Message::Term(TermMsg::DropFocus(false)));
+        if self.config.terminal_dropdown_push {
+            column![drop, files].into()
+        } else {
+            stack![files, column![drop, Space::new(Length::Fill, Length::Fill)]].into()
+        }
+    }
+
+    /// The first key bound to `cmd`, for tooltips.
+    fn first_key(&self, cmd: Command) -> Option<String> {
+        let bindings = self.keymap.bindings();
+        keymap::Keymap::keys_for(&bindings, cmd).first().map(|k| k.to_string())
+    }
+
+    /// The attention cue of a tab: any pane's; waiting wins over finished.
+    fn tab_cue(&self, tab: &TermTab) -> Option<Attention> {
+        let cues: Vec<Attention> = tab.ids().into_iter().filter_map(|id| self.term(id)?.attention).collect();
+        cues.iter().copied().find(|a| matches!(a, Attention::Waiting)).or(cues.first().copied())
+    }
+
+    /// A tab's tooltip: its folder, program, title, cue and split panes.
+    fn tab_tip(&self, number: usize, tab: &TermTab) -> Option<String> {
+        let t = self.term(tab.focused())?;
+        let others: Vec<&TermSession> =
+            tab.ids().into_iter().filter(|&id| id != t.id).filter_map(|id| self.term(id)).collect();
+        let mut tip = format!("{number}: {}\n{}", term_label(&t.dir, t.program.as_deref(), 60), t.dir.display());
+        if let Some(program) = &t.program {
+            tip.push_str(&format!("\nRunning: {program}"));
+        }
+        if let Some(title) = &t.osc_title {
+            tip.push_str(&format!("\nTitle: {title}"));
+        }
+        if let Some(a) = t.attention {
+            tip.push_str(&format!("\n{}", a.tip()));
+        }
+        if !others.is_empty() {
+            tip.push_str(&format!("\n\nSplit with {}:", others.len()));
+            for o in &others {
+                tip.push_str(&format!("\n{}", term_label(&o.dir, o.program.as_deref(), 60)));
+                if let Some(a) = o.attention {
+                    tip.push_str(&format!(" ({})", a.tip()));
+                }
+            }
+        }
+        Some(tip)
+    }
+
+    /// `content` with a tooltip below it (Advanced shaping: a title's icons,
+    /// like Claude Code's spinner, show).
+    fn tipped<'a>(content: Element<'a, Message>, tip: String, position: tooltip::Position) -> Element<'a, Message> {
+        tooltip(
+            content,
+            container(text(tip).size(12).shaping(Shaping::Advanced)).padding([3, 8]).max_width(420).style(theme::drag_label),
+            position,
+        )
+        .gap(4)
+        .into()
+    }
+
+    /// The tabs along the top of the terminal (whole window: `full`), with
+    /// "+", the keys' "(?)" and buttons to switch to the other view or back
+    /// to the panels. Middle-click or x closes a tab with all its panes.
+    pub(in crate::app) fn term_tabs_view(&self, full: bool) -> Element<'_, Message> {
+        let c = theme::c();
+        let shown = self.shown_term();
+        let mut tabs = Row::new().spacing(2).align_y(iced::Alignment::End);
+        for (i, tab) in self.term_tabs.iter().enumerate() {
+            let Some(t) = self.term(tab.focused()) else { continue };
+            let current = tab.ids().into_iter().any(|id| Some(id) == shown);
+            let panes = tab.ids().len();
+            let mut label = Row::new()
+                .spacing(6)
+                .align_y(iced::Alignment::Center)
+                .push(text(format!("{}", i + 1)).size(11).color(c.muted))
+                .push(text(term_label(&t.dir, t.program.as_deref(), LABEL_CHARS)).size(12).wrapping(Wrapping::None));
+            // A cue: a dot, in green (finished) or amber (waiting).
+            if let Some(a) = self.tab_cue(tab) {
+                let color = match a {
+                    Attention::Finished => c.success,
+                    Attention::Waiting => c.selected,
+                };
+                label = label.push(text("\u{25cf}").size(10).color(color));
+            }
+            if panes > 1 {
+                label = label.push(text(format!("({panes})")).size(11).color(c.muted));
+            }
+            if current {
+                label = label.push(
+                    button(text("\u{d7}").size(12))
+                        .on_press(Message::Term(TermMsg::Close(t.id)))
+                        .padding([0, 4])
+                        .style(theme::flat),
+                );
+            }
+            let tab_button: Element<'_, Message> = mouse_area(
+                button(label)
+                    .on_press(Message::Term(TermMsg::Show(Some(t.id))))
+                    .padding([3, 10])
+                    .style(theme::tab(current)),
+            )
+            .on_middle_press(Message::Term(TermMsg::Close(t.id)))
+            .into();
+            tabs = tabs.push(match self.tab_tip(i + 1, tab) {
+                Some(tip) => Self::tipped(tab_button, tip, tooltip::Position::Bottom),
+                None => tab_button,
+            });
+        }
+        let new_tip = match self.first_key(Command::NewTerminal) {
+            Some(key) => format!("New terminal in the active panel's folder ({key})"),
+            None => "New terminal in the active panel's folder".to_owned(),
+        };
+        let new_button = button(text("+").size(13)).on_press(Message::Term(TermMsg::New)).padding([2, 8]).style(theme::flat);
+        tabs = tabs.push(Self::tipped(new_button.into(), new_tip, tooltip::Position::Bottom));
+
+        let key = |cmd| self.first_key(cmd);
+        let keys = theme::key_hints_tip_owned::<Message>("keys", &term_key_tip(&key));
+        let action = |label: &'static str, msg: TermMsg, cmd: Command, what: &str| -> Element<'_, Message> {
+            let b = button(text(label).size(12).wrapping(Wrapping::None)).on_press(Message::Term(msg)).padding([2, 8]).style(theme::flat);
+            let tip = match self.first_key(cmd) {
+                Some(key) => format!("{what} ({key})"),
+                None => what.to_owned(),
+            };
+            Self::tipped(b.into(), tip, tooltip::Position::Bottom)
+        };
+        let (switch, hide) = if full {
+            (
+                action("Drop down", TermMsg::Full(false), Command::DropTerminal, "Show the terminal over the panels"),
+                action("Panels", TermMsg::Show(None), Command::ToggleTerminal, "Back to the panels; the terminal keeps running"),
+            )
+        } else {
+            (
+                action("Whole window", TermMsg::Full(true), Command::InternalTerminal, "Show the terminal in the whole window"),
+                action("Hide", TermMsg::Show(None), Command::DropTerminal, "Slide the terminal up; it keeps running"),
+            )
+        };
+        let bar = row![
+            container(tabs).width(Length::Fill).clip(true),
+            container(keys).padding([0, 4]),
+            switch,
+            hide,
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center);
+        container(bar)
+            .padding(Padding { top: 4.0, right: 8.0, bottom: 0.0, left: 8.0 })
+            .width(Length::Fill)
+            .style(filled(c.bg))
+            .into()
+    }
+
+    /// The status line's badges while no terminal is shown: one per tab,
+    /// numbered, coloured when it wants attention (a click shows it in the
+    /// drop-down); `None` without terminals.
+    pub(in crate::app) fn term_badges(&self) -> Option<Element<'_, Message>> {
+        if self.term_tabs.is_empty() || (self.term_drop.is_some() && !self.drop_closing()) {
+            return None;
+        }
+        let c = theme::c();
+        let mut row = Row::new().spacing(4).align_y(iced::Alignment::Center);
+        let hint = match self.first_key(Command::DropTerminal) {
+            Some(key) => format!("Built-in terminals: click one to show it ({key} slides the terminal down)"),
+            None => "Built-in terminals: click one to show it".to_owned(),
+        };
+        row = row.push(Self::tipped(text(">_").size(11).color(c.muted).into(), hint, tooltip::Position::Top));
+        for (i, tab) in self.term_tabs.iter().enumerate() {
+            let cue = self.tab_cue(tab).map(|a| match a {
+                Attention::Finished => c.success,
+                Attention::Waiting => c.selected,
+            });
+            let badge = button(container(text(format!("{}", i + 1)).size(11)).padding([0, 5]).style(theme::badge(cue)))
+                .on_press(Message::Term(TermMsg::Show(Some(tab.focused()))))
+                .padding(0)
+                .style(theme::flat);
+            let badge: Element<'_, Message> =
+                mouse_area(badge).on_middle_press(Message::Term(TermMsg::Close(tab.focused()))).into();
+            row = row.push(match self.tab_tip(i + 1, tab) {
+                Some(tip) => Self::tipped(badge, tip, tooltip::Position::Top),
+                None => badge,
+            });
+        }
+        Some(row.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slides_ease_out_and_reverse_without_a_jump() {
+        assert_eq!(slide_at(Duration::ZERO, true), 0.0);
+        assert_eq!(slide_at(SLIDE, true), 1.0);
+        assert_eq!(slide_at(SLIDE * 2, false), 0.0);
+        // Eased out: more than half way at half the time.
+        assert!(slide_at(SLIDE / 2, true) > 0.5);
+        let now = Instant::now();
+        let start = now - SLIDE / 4;
+        let at = slide_at(now - start, true);
+        let back = reversed_start(start, now);
+        // Not equal (the easing isn't symmetric) but the same quarter done the other way.
+        assert_eq!(now - back, SLIDE - SLIDE / 4);
+        assert!(at > 0.0 && at < 1.0);
+    }
+
+    #[test]
+    fn heights_stay_in_range() {
+        assert_eq!(clamp_h(0.5), 0.5);
+        assert_eq!(clamp_h(0.01), MIN_H);
+        assert_eq!(clamp_h(2.0), MAX_H);
+        assert_eq!(clamp_h(f32::NAN), DEFAULT_H);
+    }
+}

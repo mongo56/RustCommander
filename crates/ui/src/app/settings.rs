@@ -184,21 +184,23 @@ impl Page {
 }
 
 /// Rows of the General page.
-const GENERAL_ROWS: usize = 15;
+const GENERAL_ROWS: usize = 17;
 const ROW_EDITOR: usize = 0;
 const ROW_TERMINAL: usize = 1;
 const ROW_SHELL: usize = 2;
-const ROW_MARKDOWN: usize = 3;
-const ROW_SCRIPTS: usize = 4;
-const ROW_HIDDEN: usize = 5;
-const ROW_GIT: usize = 6;
-const ROW_TREE: usize = 7;
-const ROW_FKEYS: usize = 8;
-const ROW_UPDATES: usize = 9;
-const ROW_RENDER: usize = 10;
-/// Compare options 0..3 (`toggle_compare_option`) are rows 11..14.
-const ROW_COMPARE: usize = 11;
-const ROW_CONFIG: usize = 14;
+const ROW_DROP_PUSH: usize = 3;
+const ROW_DROP_SLIDE: usize = 4;
+const ROW_MARKDOWN: usize = 5;
+const ROW_SCRIPTS: usize = 6;
+const ROW_HIDDEN: usize = 7;
+const ROW_GIT: usize = 8;
+const ROW_TREE: usize = 9;
+const ROW_FKEYS: usize = 10;
+const ROW_UPDATES: usize = 11;
+const ROW_RENDER: usize = 12;
+/// Compare options 0..3 (`toggle_compare_option`) are rows 13..16.
+const ROW_COMPARE: usize = 13;
+const ROW_CONFIG: usize = 16;
 
 /// Label and description of each General row, by `ROW_*` (shown, and searched by the filter).
 /// The text rows (editor, terminal, shell) show `TEXT_SUMMARY` with this in a tooltip.
@@ -209,6 +211,11 @@ const GENERAL_TEXT: [(&str, &str); GENERAL_ROWS] = [
         "Built-in terminal shell (F9)",
         "A program and arguments, started in the panel's folder; for new terminals. Enter saves.",
     ),
+    (
+        "Drop-down pushes the panels down",
+        "The terminal that the key left of 1 slides down moves the panels down; off = it covers their top part",
+    ),
+    ("Drop-down slides", "The drop-down terminal slides down and up; off = it appears and goes at once"),
     ("Markdown in the viewer", "Open Markdown files (.md) in the internal viewer, shown rendered; off = the default app"),
     (
         "Run scripts in terminal",
@@ -243,8 +250,9 @@ const TEXT_SUMMARY: [&str; 3] = [
 ];
 
 /// The General page's headings and their rows (in `ROW_*` order); a heading shows while one of its rows does.
-const GENERAL_GROUPS: [(&str, std::ops::Range<usize>); 6] = [
-    ("Programs", ROW_EDITOR..ROW_MARKDOWN),
+const GENERAL_GROUPS: [(&str, std::ops::Range<usize>); 7] = [
+    ("Programs", ROW_EDITOR..ROW_DROP_PUSH),
+    ("Drop-down terminal (the key left of 1)", ROW_DROP_PUSH..ROW_MARKDOWN),
     ("Opening files", ROW_MARKDOWN..ROW_HIDDEN),
     ("Panels", ROW_HIDDEN..ROW_UPDATES),
     ("Startup and display", ROW_UPDATES..ROW_COMPARE),
@@ -288,6 +296,8 @@ pub enum SettingsMsg {
     ShowHidden(bool),
     MarkdownViewer(bool),
     ScriptsInTerminal(bool),
+    DropPush(bool),
+    DropSlide(bool),
     GitStatus(bool),
     ShowFkeys(bool),
     HotlistTree(bool),
@@ -585,6 +595,8 @@ impl App {
                     Task::batch([text_input::focus(terminal_id()), text_input::move_cursor_to_end(terminal_id())])
                 }
                 ROW_SHELL => Task::batch([text_input::focus(shell_id()), text_input::move_cursor_to_end(shell_id())]),
+                ROW_DROP_PUSH => self.settings_update(SettingsMsg::DropPush(!self.config.terminal_dropdown_push)),
+                ROW_DROP_SLIDE => self.settings_update(SettingsMsg::DropSlide(!self.config.terminal_dropdown_slide)),
                 ROW_MARKDOWN => self.settings_update(SettingsMsg::MarkdownViewer(!self.config.markdown_in_viewer)),
                 ROW_SCRIPTS => {
                     self.settings_update(SettingsMsg::ScriptsInTerminal(!self.config.run_scripts_in_terminal))
@@ -629,7 +641,13 @@ impl App {
     }
 
     /// A key pressed while waiting for a key combination to bind.
-    fn settings_capture_key(&mut self, named: Option<Named>, key: &keyboard::Key, mods: keyboard::Modifiers) {
+    fn settings_capture_key(
+        &mut self,
+        named: Option<Named>,
+        key: &keyboard::Key,
+        physical: &keyboard::key::Physical,
+        mods: keyboard::Modifiers,
+    ) {
         let Some(s) = self.screen.settings_mut() else { return };
         let Some(c) = &mut s.capture else { return };
         match named {
@@ -644,11 +662,17 @@ impl App {
             }
             _ => {}
         }
-        let Some(name) = keymap::key_name(key, mods).filter(|n| keymap::parse_key(n).as_deref() == Some(n.as_str())) else {
+        // The key left of 1 by its place (whatever it types on this layout).
+        let by_place = keymap::physical_name(physical, mods);
+        let Some(name) = by_place
+            .clone()
+            .or_else(|| keymap::key_name(key, mods))
+            .filter(|n| keymap::parse_key(n).as_deref() == Some(n.as_str()))
+        else {
             s.note = Some(("That key can't be bound: try another".into(), Tone::Error));
             return;
         };
-        if matches!(key, keyboard::Key::Character(_)) && !mods.control() && !mods.alt() && !mods.logo() {
+        if by_place.is_none() && matches!(key, keyboard::Key::Character(_)) && !mods.control() && !mods.alt() && !mods.logo() {
             s.note = Some((
                 format!("{} types in a quick search: use it with Ctrl or Alt", keymap::display_key(&name)),
                 Tone::Error,
@@ -738,6 +762,16 @@ impl App {
                 s.row[0] = ROW_MARKDOWN;
                 let state = if on { "open in the viewer" } else { "open in the default app" };
                 self.settings_write(&[Edit::Flag("markdown_in_viewer", on)], format!("Markdown files {state}"));
+            }
+            SettingsMsg::DropPush(on) => {
+                s.row[0] = ROW_DROP_PUSH;
+                let state = if on { "pushes the panels down" } else { "covers the panels" };
+                self.settings_write(&[Edit::Flag("terminal_dropdown_push", on)], format!("The drop-down terminal {state}"));
+            }
+            SettingsMsg::DropSlide(on) => {
+                s.row[0] = ROW_DROP_SLIDE;
+                let state = if on { "slides" } else { "appears at once" };
+                self.settings_write(&[Edit::Flag("terminal_dropdown_slide", on)], format!("The drop-down terminal {state}"));
             }
             SettingsMsg::ScriptsInTerminal(on) => {
                 s.row[0] = ROW_SCRIPTS;
@@ -1008,6 +1042,7 @@ impl App {
         &mut self,
         named: Option<Named>,
         key: &keyboard::Key,
+        physical: &keyboard::key::Physical,
         mods: keyboard::Modifiers,
         text: Option<&str>,
         captured: bool,
@@ -1022,7 +1057,7 @@ impl App {
             };
         }
         if s.capture.is_some() {
-            self.settings_capture_key(named, key, mods);
+            self.settings_capture_key(named, key, physical, mods);
             return Task::none();
         }
         // Keys a text box used (typing, Enter, Esc leaving it): the editor,
@@ -1324,6 +1359,12 @@ impl App {
                             ),
                             tip(TEXT_SUMMARY[r], GENERAL_TEXT[r].1),
                         ],
+                        ROW_DROP_PUSH => {
+                            vec![flag(r, cfg.terminal_dropdown_push, SettingsMsg::DropPush(!cfg.terminal_dropdown_push))]
+                        }
+                        ROW_DROP_SLIDE => {
+                            vec![flag(r, cfg.terminal_dropdown_slide, SettingsMsg::DropSlide(!cfg.terminal_dropdown_slide))]
+                        }
                         ROW_MARKDOWN => vec![flag(r, cfg.markdown_in_viewer, SettingsMsg::MarkdownViewer(!cfg.markdown_in_viewer))],
                         ROW_SCRIPTS => vec![flag(
                             r,

@@ -1,17 +1,22 @@
-//! Built-in terminal (F9): a shell in a ConPTY, drawn over the whole window
-//! like the other full-window tools. `alacritty_terminal` parses the output
+//! Built-in terminal: a shell in a ConPTY, drawn over the whole window
+//! like the other full-window tools (F9), or in the drop-down over the
+//! panels (the key left of 1; `term_drop.rs`). `alacritty_terminal` parses the output
 //! into a grid on its own I/O thread (`EventLoop`); we draw that grid
 //! (`Grid` widget) and turn key presses into the bytes a terminal sends.
 //!
 //! Terminals live in `App::terms`, apart from the screen: `Screen::Term(id)`
-//! only says which one has the keyboard, so a hidden terminal keeps running.
-//! The sidebar's entries are `App::term_tabs`: each shows one or more
-//! terminals in split panes (`pane_grid`); `Screen::Term(id)` shows the
-//! entry holding `id` with `id` focused. Each
+//! (whole window) or `App::term_drop` (drop-down) only says which one is
+//! shown, so a hidden terminal keeps running. The tabs along the top are
+//! `App::term_tabs`: each shows one or more terminals in split panes
+//! (`pane_grid`); the shown id names the tab, with that pane focused. Each
 //! has its own event subscription keyed by its id (`TermSession::events`),
-//! running whether or not it is shown. The one key the terminal keeps for
-//! itself is the `ToggleTerminal` command (Ctrl+Shift+F9): back to the
-//! panels. When the shell exits, its terminal is removed.
+//! running whether or not it is shown. The keys of the terminal commands
+//! (`term_key`'s list) stay ours; all others go to the shell. When the shell
+//! exits, its terminal is removed.
+
+#[path = "term_drop.rs"]
+mod drop;
+pub(super) use drop::{clamp_h as drop_clamp_h, DEFAULT_H as DROP_DEFAULT_H};
 
 use super::*;
 use super::term_activity::{raise, wants_cue, Activity, Attention, Check};
@@ -39,7 +44,7 @@ use iced::advanced::{renderer, Clipboard, Renderer as _, Shell as IcedShell};
 use iced::alignment;
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
-use iced::widget::{button, column, container, mouse_area, pane_grid, row, text, tooltip, Column, Row, Space};
+use iced::widget::{button, column, container, mouse_area, pane_grid, row, text, tooltip, Row, Space};
 use iced::{Background, Color, Element, Font, Length, Pixels, Rectangle};
 use polling::{Event as PollEvent, PollMode, Poller};
 use std::sync::mpsc as std_mpsc;
@@ -50,16 +55,11 @@ use std::thread::JoinHandle;
 const PAD: f32 = 6.0;
 /// Height of the line under the grid (how to switch, how to get back).
 const FOOTER_H: f32 = 26.0;
-/// Width of the sidebar (Files, the terminals, +) incl. its separator line.
-const SIDE_W: f32 = 160.0;
-/// Width of the sidebar while the panels are shown: collapsed to short
-/// entries (Files, ">_1", ">_2", ..., +) with the details in tooltips.
-const SIDE_W_COLLAPSED: f32 = 44.0;
 /// Gap between split panes, and the extra width around it that grabs the
 /// line to resize them.
 const PANE_GAP: f32 = 3.0;
 const PANE_GRAB: f32 = 5.0;
-/// Characters a sidebar entry's label is cut to (it is clipped too).
+/// Characters a terminal tab's label is cut to (it is clipped too).
 const LABEL_CHARS: usize = 18;
 /// How often `poll_info` looks at the shells.
 const POLL: Duration = Duration::from_secs(1);
@@ -349,12 +349,23 @@ pub enum TermMsg {
     Event(u64, TermEvent),
     /// The grid widget of terminal `id` has room for (columns, lines).
     Resize(u64, usize, usize),
-    /// Sidebar: show terminal `id`, or Files for `None`.
+    /// A tab: show terminal `id` where terminals show now; `None`: hide
+    /// the terminal (back to the panels).
     Show(Option<u64>),
-    /// Sidebar: "+".
+    /// The tabs' "+".
     New,
-    /// Sidebar: close the entry that holds terminal `id` (all its split panes).
+    /// Close the tab that holds terminal `id` (all its split panes).
     Close(u64),
+    /// The tabs' button that switches between the drop-down (`false`) and
+    /// the whole window (`true`).
+    Full(bool),
+    /// A press in the drop-down terminal (`true`) or in the panels under it
+    /// (`false`): that side gets the keys.
+    DropFocus(bool),
+    /// A press on the drop-down's bottom edge: dragging it sets the height.
+    DropEdge,
+    /// A frame while the drop-down slides.
+    SlideTick,
     /// A split between terminal panes was dragged.
     PaneResize(pane_grid::ResizeEvent),
     /// What `poll_info` found out about terminal `id`'s shell (sent on change).
@@ -536,7 +547,7 @@ pub(super) struct TermSession {
     /// when it is shown again).
     visible: Arc<AtomicBool>,
     /// Window title a program set (OSC 0/2), when it says more than an exe
-    /// path (`meaningful_title`); shown in the sidebar entry's tooltip.
+    /// path (`meaningful_title`); shown in the tab's tooltip.
     osc_title: Option<String>,
     /// Folder the shell is in: where it started, then what `poll_info` finds.
     pub(super) dir: PathBuf,
@@ -563,7 +574,7 @@ pub(super) struct TermSession {
     reported: Option<Btn>,
     /// A left press started a selection (its drags and release extend it).
     selecting: bool,
-    /// Highlight of its sidebar entry while the user doesn't look at it (a
+    /// Highlight of its tab while the user doesn't look at it (a
     /// command finished, the program waits); cleared when it is shown.
     attention: Option<Attention>,
     /// What `attention` is worked out from (`term_activity`).
@@ -882,6 +893,10 @@ impl TermSession {
     }
 
     /// Shown or hidden; showing brings the frame up to date.
+    fn is_visible(&self) -> bool {
+        self.visible.load(Ordering::Acquire)
+    }
+
     fn set_visible(&mut self, on: bool) {
         self.visible.store(on, Ordering::Release);
         if on {
@@ -1150,7 +1165,7 @@ fn folder_title(dir: &Path) -> String {
     dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// A sidebar entry: the folder's name, then the program the shell runs
+/// A tab's label: the folder's name, then the program the shell runs
 /// (`Documents · ping`), in at most `max` characters. The folder is cut
 /// first, so the program stays readable.
 fn term_label(dir: &Path, program: Option<&str>, max: usize) -> String {
@@ -1209,8 +1224,8 @@ fn switch_hints(prev: Option<String>, next: Option<String>, new: Option<String>)
     match (switch, new) {
         (Some(s), Some(n)) => vec![s, n],
         (Some(s), None) => vec![s],
-        (None, Some(n)) => vec![HintOwned::new(Vec::<String>::new(), "Sidebar: switch"), n],
-        (None, None) => vec![HintOwned::new(Vec::<String>::new(), "The sidebar on the right switches terminals")],
+        (None, Some(n)) => vec![HintOwned::new(Vec::<String>::new(), "Tabs: switch"), n],
+        (None, None) => vec![HintOwned::new(Vec::<String>::new(), "The tabs at the top switch terminals")],
     }
 }
 
@@ -1236,11 +1251,13 @@ fn term_key_tip(key: &dyn Fn(Command) -> Option<String>) -> Vec<HintOwned> {
             tip.push(HintOwned::new(keys, action));
         }
     };
+    add(&mut tip, key(Command::DropTerminal).into_iter().collect(), "slide down / up over the panels");
+    add(&mut tip, key(Command::InternalTerminal).into_iter().collect(), "the whole window");
     add(&mut tip, key(Command::ToggleTerminal).into_iter().collect(), "back to the panels");
     add(&mut tip, [Command::NextTab, Command::PrevTab].into_iter().filter_map(key).collect(), "next / previous terminal");
     let switch = switch_hints(key(Command::PrevTerminal), key(Command::NextTerminal), None);
     if let Some(h) = switch.into_iter().find(|h| !h.keys.is_empty()) {
-        add(&mut tip, h.keys, "next / previous sidebar entry (Files too)");
+        add(&mut tip, h.keys, "next / previous terminal");
     }
     add(&mut tip, key(Command::NewTerminal).into_iter().collect(), "new terminal");
     add(&mut tip, key(Command::CloseTerminal).into_iter().collect(), "close the terminal");
@@ -1344,7 +1361,7 @@ impl App {
     /// Ticks of the blink cycle while the focused terminal's cursor blinks
     /// (`terminal_cursor_blink`, and the program didn't ask for a steady one).
     pub(super) fn blink_ticks(&self) -> Option<Subscription<Message>> {
-        let &id = self.screen.term()?;
+        let id = self.keys_term()?;
         if !self.focused {
             return None;
         }
@@ -2380,7 +2397,7 @@ fn quit_question(count: usize) -> Option<String> {
     }
 }
 
-/// An entry of the sidebar: one terminal, or several in split panes.
+/// A terminal tab: one terminal, or several in split panes.
 pub(super) struct TermTab {
     panes: pane_grid::State<u64>,
     /// The pane that gets the keys (the one `Screen::Term` names while shown).
@@ -2550,18 +2567,20 @@ pub(super) fn key_bytes(
 
 impl App {
     pub(super) const TERM_KEYS: &'static [(&'static str, &'static str)] = &[
-        ("Ctrl+Shift+F9 (cm_ToggleTerminal)", "Back to the panels; the terminal keeps running (F9 shows it again)"),
-        ("Ctrl+Shift+Down/Up (cm_NextTerminal, cm_PrevTerminal)", "Next/previous entry of the sidebar: Files, terminal 1, 2, ..."),
-        ("Ctrl+Tab, Ctrl+Shift+Tab (cm_NextTab, cm_PrevTab)", "Next/previous terminal (Files is skipped; in the panels they switch panel tabs)"),
-        ("Ctrl+Shift+T (cm_NewTerminal)", "Another terminal in the active panel's folder (the + of the sidebar)"),
-        ("Ctrl+Shift+W (cm_CloseTerminal)", "End the focused terminal and close it (middle-click or x on its sidebar entry closes the entry with all its split panes)"),
+        ("Backquote, the key left of 1 (cm_DropTerminal)", "Slides the terminal down over the panels, or up again (it keeps running); from the whole window, the same terminal in the drop-down. Bound by its place, so it works on every keyboard layout; Shift+it still types its character. Drag the drop-down's bottom edge to set its height; a click in the panels under it gives them the keys, a click in it gives them back. While it is up, the status line has a numbered badge per terminal, coloured when one finished a command (green) or waits for input (amber)"),
+        ("F9 (cm_InternalTerminal)", "The terminal in the whole window"),
+        ("Ctrl+Shift+F9 (cm_ToggleTerminal)", "Back to the panels from the whole window; the terminal keeps running (F9 shows it again)"),
+        ("Ctrl+Shift+Down/Up (cm_NextTerminal, cm_PrevTerminal)", "Next/previous terminal tab; from the panels, the drop-down"),
+        ("Ctrl+Tab, Ctrl+Shift+Tab (cm_NextTab, cm_PrevTab)", "Next/previous terminal tab (in the panels they switch panel tabs)"),
+        ("Ctrl+Shift+T (cm_NewTerminal)", "Another terminal in the active panel's folder (the + of the tabs)"),
+        ("Ctrl+Shift+W (cm_CloseTerminal)", "End the focused terminal and close it (middle-click or x on its tab closes the tab with all its split panes)"),
         ("Ctrl+Shift+E, Ctrl+Shift+O (cm_SplitTerminalRight, cm_SplitTerminalDown)", "Split: another shell to the right of / below the focused one, in its folder; drag the line between panes to resize"),
         ("Alt+Shift+arrows (cm_FocusTerminalLeft/Right/Up/Down)", "Move the keyboard focus to the split pane in that direction (or click a pane)"),
         ("Ctrl+Alt+Shift+arrows (cm_MoveTerminalLeft/Right/Up/Down)", "Rearrange split panes: the focused pane swaps places with the one in that direction, or, with none there, moves to that edge (side by side becomes stacked and back)"),
         ("Ctrl+Shift+Z (cm_ZoomTerminalPane)", "Show the focused split pane alone, or all panes again"),
         ("Ctrl++ / Ctrl+- or Ctrl+wheel, Ctrl+0 (cm_TerminalZoomIn, cm_TerminalZoomOut, cm_TerminalZoomReset)", "Bigger / smaller text in this terminal, or back to the terminal_font_size setting (new terminals start at the last zoom, also after a restart; the font is the terminal_font setting)"),
         ("F10 (cm_Configuration)", "Settings; closing them comes back to the terminal (F10 doesn't reach programs in the terminal; bind cm_Configuration to another key in [keys] if one needs it)"),
-        ("cm_TerminalFolderToPanel (no key by default)", "Active panel goes to the terminal's current folder and Files is shown"),
+        ("cm_TerminalFolderToPanel (no key by default)", "Active panel goes to the terminal's current folder and the panels are shown"),
         ("Ctrl+Shift+Enter (cm_SendFolderToTerminal)", "This terminal goes to the folder selected in the active panel; from the panels it goes to the last used terminal"),
         ("Ctrl+Shift+F", "Find text in the scrollback: typing finds the newest match, Enter / Up the next older one, Shift+Enter / Down the next newer one (wraps around); the match is selected (Ctrl+Shift+C copies it). Case-insensitive unless the text has capitals; Esc closes"),
         ("Ctrl+Shift+C or Ctrl+Insert", "Copy the selected text (select with the mouse: drag, double-click a word, triple-click a line)"),
@@ -2617,7 +2636,7 @@ impl App {
     /// set last. The grid gets its new size on the next frame (like after a
     /// window resize) and resizes its shell.
     pub(super) fn zoom_term(&mut self, id: Option<u64>, step: Option<i32>) -> Task<Message> {
-        let Some(id) = id.or_else(|| self.screen.term().copied()) else {
+        let Some(id) = id.or_else(|| self.keys_term()) else {
             self.info("Zooming works in the built-in terminal (F9)");
             return Task::none();
         };
@@ -2629,35 +2648,34 @@ impl App {
         Task::none()
     }
 
-    /// Width taken by the terminal sidebar: only over the panels and the
-    /// terminals, and only while a terminal exists; collapsed over the panels.
-    pub(super) fn term_side_w(&self) -> f32 {
-        if self.terms.is_empty() {
-            return 0.0;
-        }
-        match self.screen {
-            None => SIDE_W_COLLAPSED,
-            Some(Screen::Term(_)) => SIDE_W,
-            _ => 0.0,
-        }
-    }
-
-    /// Window width left of the sidebar: what the panels share.
+    /// The window width the panels share.
     pub(super) fn area_width(&self) -> f32 {
-        self.window_width - self.term_side_w()
+        self.window_width
     }
 
-    /// F9: shows the terminal used last, starting one in the active panel's
-    /// folder if none is running (`NewTerminal` always starts another).
+    /// F9: shows the terminal used last in the whole window (the drop-down's
+    /// if it is down), starting one in the active panel's folder if none is
+    /// running (`NewTerminal` always starts another).
     pub(super) fn open_term(&mut self) -> Task<Message> {
         self.leave_edits();
-        let last = self.term_last.filter(|&id| self.term(id).is_some()).or(self.terms.first().map(|t| t.id));
+        let last = self
+            .shown_term()
+            .or(self.term_last)
+            .filter(|&id| self.term(id).is_some())
+            .or(self.terms.first().map(|t| t.id));
         match last {
             Some(id) => {
                 self.show_term(id);
                 Task::none()
             }
-            None => self.new_term(),
+            None => {
+                let task = self.new_term();
+                // A new one shows in the drop-down from the panels: move it up.
+                if let Some(id) = self.shown_term() {
+                    self.show_term(id);
+                }
+                task
+            }
         }
     }
 
@@ -2681,9 +2699,9 @@ impl App {
     }
 
     /// `SplitTerminalRight/Down`: another shell beside or below the focused
-    /// terminal, in its folder, in the same sidebar entry.
+    /// terminal, in its folder, in the same tab.
     pub(super) fn split_term(&mut self, axis: pane_grid::Axis) -> Task<Message> {
-        let Some(&id) = self.screen.term() else {
+        let Some(id) = self.keys_term() else {
             self.info("Splitting works in the built-in terminal (F9)");
             return Task::none();
         };
@@ -2698,7 +2716,7 @@ impl App {
         Task::none()
     }
 
-    /// Starts `shell` in `dir` as a new terminal (a new sidebar entry) and
+    /// Starts `shell` in `dir` as a new terminal (a new tab) and
     /// shows it; its id, or `None` (with an error) if it didn't start.
     fn start_term(&mut self, dir: &Path, shell: &str) -> Option<u64> {
         self.spawn_term(dir, shell, None)
@@ -2710,7 +2728,7 @@ impl App {
         self.next_term_id += 1;
         // The grid widget reports the size it really gets on the next frame.
         let m = self.term_metrics_at(self.term_zoom);
-        let (cols, lines) = m.grid_size(Size::new(self.window_width - SIDE_W, self.window_height));
+        let (cols, lines) = m.grid_size(Size::new(self.window_width, self.window_height));
         match TermSession::spawn(id, shell, dir, &m, cols, lines) {
             Ok(mut session) => {
                 session.zoom = self.term_zoom;
@@ -2732,7 +2750,7 @@ impl App {
                     }
                     None => self.term_tabs.push(TermTab::new(id)),
                 }
-                self.show_term(id);
+                self.show_in_place(id);
                 Some(id)
             }
             Err(e) => {
@@ -2798,17 +2816,17 @@ impl App {
         }
     }
 
-    /// The sidebar entry holding terminal `id`.
+    /// The tab holding terminal `id`.
     fn tab_of(&self, id: u64) -> Option<usize> {
         self.term_tabs.iter().position(|t| t.pane(id).is_some())
     }
 
-    /// The sidebar entry shown.
+    /// The tab shown (in the whole window or the drop-down).
     fn shown_tab(&self) -> Option<usize> {
-        self.screen.term().and_then(|&id| self.tab_of(id))
+        self.shown_term().and_then(|id| self.tab_of(id))
     }
 
-    /// The focused terminal of each sidebar entry, in sidebar order.
+    /// The focused terminal of each tab, in tab order.
     fn tab_order(&self) -> Vec<u64> {
         self.term_tabs.iter().map(TermTab::focused).collect()
     }
@@ -2816,7 +2834,7 @@ impl App {
     /// The terminal that has the focus (it gets the keys and the window has
     /// the focus), if any.
     pub(super) fn focused_term(&self) -> Option<u64> {
-        self.screen.term().copied().filter(|_| self.focused)
+        self.keys_term().filter(|_| self.focused)
     }
 
     /// Reports the focus to every terminal whose program asked for reports
@@ -2828,9 +2846,33 @@ impl App {
         }
     }
 
-    /// The terminals on screen (the cues are for the others).
+    /// The terminals on screen (the cues are for the others): not while
+    /// another tool covers the drop-down, nor while it slides up.
     fn drawn_terms(&self) -> Vec<u64> {
-        self.shown_tab().map(|t| self.term_tabs[t].drawn()).unwrap_or_default()
+        let looking = match self.screen {
+            Some(Screen::Term(_)) => true,
+            None => !self.drop_closing(),
+            _ => false,
+        };
+        self.shown_tab().filter(|_| looking).map(|t| self.term_tabs[t].drawn()).unwrap_or_default()
+    }
+
+    /// Makes the terminals of the shown tab visible (their frames are kept
+    /// up to date) and the others not; the drawn ones are looked at.
+    pub(super) fn sync_term_visible(&mut self) {
+        let tab = self.shown_tab();
+        let ids = tab.map(|t| self.term_tabs[t].ids()).unwrap_or_default();
+        let drawn = self.drawn_terms();
+        for t in &mut self.terms {
+            let on = ids.contains(&t.id);
+            if on != t.is_visible() {
+                t.set_visible(on);
+            }
+            if drawn.contains(&t.id) {
+                t.attention = None;
+            }
+        }
+        self.sync_term_focus();
     }
 
     /// Shows or hides the terminals of entry `tab`; shown ones are looked at.
@@ -2847,17 +2889,9 @@ impl App {
         }
     }
 
-    /// Shows the sidebar entry holding terminal `id` with `id` focused
-    /// (hiding the entry shown before).
-    pub(super) fn show_term(&mut self, id: u64) {
-        let Some(tab) = self.tab_of(id) else { return };
-        let old = self.shown_tab();
-        if old != Some(tab) {
-            if let Some(old) = old {
-                self.set_tab_visible(old, false);
-            }
-            self.set_tab_visible(tab, true);
-        }
+    /// Focuses terminal `id` in its tab and makes it the one used last.
+    fn focus_term(&mut self, id: u64) -> bool {
+        let Some(tab) = self.tab_of(id) else { return false };
         let t = &mut self.term_tabs[tab];
         if let Some(pane) = t.pane(id) {
             t.focus = pane;
@@ -2866,7 +2900,29 @@ impl App {
             t.attention = None;
         }
         self.term_last = Some(id);
+        true
+    }
+
+    /// Shows the tab holding terminal `id` in the whole window, with `id`
+    /// focused (the drop-down goes up at once).
+    pub(super) fn show_term(&mut self, id: u64) {
+        if !self.focus_term(id) {
+            return;
+        }
+        self.term_drop = None;
+        self.term_slide = None;
+        self.term_drop_keys = false;
         self.screen = Some(Screen::Term(id));
+        self.sync_term_visible();
+    }
+
+    /// Shows terminal `id` where terminals show now: in the whole window
+    /// while it shows one (or another tool), else in the drop-down.
+    pub(super) fn show_in_place(&mut self, id: u64) {
+        match self.screen {
+            None => self.show_drop(id, true),
+            _ => self.show_term(id),
+        }
     }
 
     /// `FocusTerminalLeft/Right/Up/Down`: the split pane next to the focused
@@ -2880,7 +2936,7 @@ impl App {
             t.panes.restore();
             self.set_tab_visible(tab, true);
         }
-        self.show_term(id);
+        self.show_in_place(id);
     }
 
     /// `MoveTerminalLeft/Right/Up/Down`: see `TermTab::move_focused` (a
@@ -2921,7 +2977,8 @@ impl App {
         }
     }
 
-    /// `ToggleTerminal` from the panels: like F9.
+    /// `ToggleTerminal`: the panels from the whole-window terminal, else
+    /// like F9.
     pub(super) fn toggle_term(&mut self) -> Task<Message> {
         if self.screen.term().is_some() {
             self.hide_term();
@@ -2930,58 +2987,57 @@ impl App {
         self.open_term()
     }
 
-    /// Back to the panels; the terminal keeps running.
+    /// Back to the panels from the whole-window terminal; it keeps running.
     pub(super) fn hide_term(&mut self) {
-        if let Some(tab) = self.shown_tab() {
-            self.set_tab_visible(tab, false);
-        }
         if self.screen.term().is_some() {
             self.screen = None;
         }
+        self.sync_term_visible();
     }
 
-    /// Sidebar entries are Files (0) and the terminal entries (1..); this is
-    /// the shown one.
-    fn side_index(&self) -> usize {
-        self.shown_tab().map_or(0, |i| i + 1)
-    }
-
-    /// Shows entry `index` of the sidebar.
-    fn show_entry(&mut self, index: usize) {
-        match index.checked_sub(1).and_then(|i| self.term_tabs.get(i)).map(TermTab::focused) {
-            Some(id) => self.show_term(id),
-            None => self.hide_term(),
+    /// Back to the panels from wherever the terminal shows.
+    fn hide_any_term(&mut self) {
+        match self.screen {
+            Some(Screen::Term(_)) => self.hide_term(),
+            None => self.hide_drop(),
+            _ => {}
         }
     }
 
-    /// `NextTerminal` / `PrevTerminal`: around Files and the terminal entries.
-    /// Ctrl+Tab / Ctrl+Shift+Tab in a terminal: the next/previous entry,
-    /// around, skipping Files (nothing with fewer than two entries).
+    /// Ctrl+Tab / Ctrl+Shift+Tab in a terminal: the next/previous tab,
+    /// around (nothing with fewer than two tabs).
     fn cycle_among_terms(&mut self, delta: isize) {
-        let Some(&current) = self.screen.term() else { return };
+        let Some(current) = self.shown_term() else { return };
         if let Some(id) = next_terminal(&self.tab_order(), current, delta) {
-            self.show_term(id);
+            self.show_in_place(id);
         }
     }
 
+    /// `NextTerminal` / `PrevTerminal`: the next/previous tab where
+    /// terminals show; from the panels, the drop-down with the one used last.
     pub(super) fn cycle_term(&mut self, delta: isize) {
         if self.term_tabs.is_empty() || !matches!(self.screen, None | Some(Screen::Term(_))) {
             return;
         }
         self.leave_edits();
-        let next = cycle(self.side_index(), self.term_tabs.len() + 1, delta);
-        self.show_entry(next);
+        if self.shown_term().is_some() && !self.drop_closing() {
+            self.cycle_among_terms(delta);
+            return;
+        }
+        let last = self.term_last.filter(|&id| self.term(id).is_some()).or(self.terms.first().map(|t| t.id));
+        if let Some(id) = last {
+            self.show_drop(id, true);
+        }
     }
 
     /// `CloseTerminal`: ends the focused terminal (its split pane closes).
     pub(super) fn close_shown_term(&mut self) {
-        if let Some(&id) = self.screen.term() {
+        if let Some(id) = self.keys_term() {
             self.request_close_terms(vec![id]);
         }
     }
 
-    /// The sidebar's x or middle-click: ends every terminal of the entry
-    /// holding `id`.
+    /// A tab's x or middle-click: ends every terminal of the tab holding `id`.
     fn request_close_tab(&mut self, id: u64) {
         if let Some(tab) = self.tab_of(id) {
             let ids = self.term_tabs[tab].ids();
@@ -3020,12 +3076,12 @@ impl App {
     /// `TerminalFolderToPanel`: the active panel goes to the folder of the
     /// shown (or last used) terminal; back to the panels.
     pub(super) fn term_folder_to_panel(&mut self) -> Task<Message> {
-        let id = self.screen.term().copied().or(self.term_last);
+        let id = self.shown_term().or(self.term_last);
         let Some(dir) = id.and_then(|id| self.term(id)).map(|t| t.dir.clone()) else {
             self.info("No built-in terminal is open");
             return Task::none();
         };
-        self.hide_term();
+        self.hide_any_term();
         let side = self.active;
         self.start_nav_to(side, Nav::to(dir), true)
     }
@@ -3085,11 +3141,7 @@ impl App {
             self.error(format!("Can't change to {}: not a folder", dir.display()));
             return Task::none();
         }
-        let target = self
-            .screen
-            .term()
-            .copied()
-            .or_else(|| self.term_last.filter(|&id| self.term(id).is_some()));
+        let target = self.shown_term().or_else(|| self.term_last.filter(|&id| self.term(id).is_some()));
         let Some(id) = target else {
             self.refresh_config();
             let shell = self.config.builtin_shell();
@@ -3128,7 +3180,7 @@ impl App {
     /// as a paste, like other terminals do (programs like Claude Code take
     /// dropped images and files this way).
     pub(super) fn term_drop(&mut self, sources: &[PathBuf]) {
-        let Some(&id) = self.screen.term() else { return };
+        let Some(id) = self.shown_term() else { return };
         if let Some(t) = self.term(id) {
             t.paste(&drop_text(sources));
         }
@@ -3149,12 +3201,12 @@ impl App {
     }
 
     /// Ends terminal `id` (dropping it stops its shell). Its pane closes and
-    /// a neighbouring pane gets the focus; when it was the entry's last
-    /// terminal the entry goes, and if it was shown the entry before it is
-    /// shown, or Files when it was the first.
+    /// a neighbouring pane gets the focus; when it was the tab's last
+    /// terminal the tab goes, and if it was shown the tab before it is
+    /// shown (the next one for the first), or the panels when none is left.
     fn close_term(&mut self, id: u64) {
         let tab = self.tab_of(id);
-        let was_shown = self.screen.term() == Some(&id);
+        let was_shown = self.shown_term() == Some(id);
         let tab_shown = tab.is_some() && self.shown_tab() == tab;
         self.terms.retain(|t| t.id != id);
         let Some(tab) = tab else { return };
@@ -3170,21 +3222,38 @@ impl App {
                 self.term_last = Some(next);
             }
             if was_shown {
-                self.show_term(next);
+                self.show_shown_again(next);
             }
             return;
         }
-        // Its only terminal: the entry goes.
+        // Its only terminal: the tab goes.
         let fallback = fallback_after_close(&self.tab_order(), id);
         self.term_tabs.remove(tab);
         if self.term_last == Some(id) {
             self.term_last = fallback;
         }
         if tab_shown {
-            self.screen = None;
-            if let Some(next) = fallback {
-                self.show_term(next);
+            match fallback {
+                Some(next) => self.show_shown_again(next),
+                None => {
+                    if self.screen.term().is_some() {
+                        self.screen = None;
+                    }
+                    self.term_drop = None;
+                    self.term_slide = None;
+                    self.term_drop_keys = false;
+                    self.sync_term_visible();
+                }
             }
+        }
+    }
+
+    /// Shows `id` where the closed terminal was shown (whole window or drop-down).
+    fn show_shown_again(&mut self, id: u64) {
+        if self.screen.term().is_some() {
+            self.show_term(id);
+        } else if self.term_drop.is_some() {
+            self.show_drop(id, false);
         }
     }
 
@@ -3193,6 +3262,8 @@ impl App {
         if self.screen.term().is_some() {
             self.screen = None;
         }
+        self.term_drop = None;
+        self.term_slide = None;
         // Ask all to stop first, so they wind down together.
         for t in &self.terms {
             let _ = t.chan.send(Msg::Shutdown);
@@ -3213,10 +3284,19 @@ impl App {
         match msg {
             TermMsg::Show(Some(id)) => {
                 self.leave_edits();
-                self.show_term(id);
+                self.show_in_place(id);
             }
-            TermMsg::Show(None) => self.hide_term(),
+            TermMsg::Show(None) => self.hide_any_term(),
             TermMsg::New => return self.new_term(),
+            TermMsg::Full(true) => {
+                if let Some(id) = self.shown_term() {
+                    self.show_term(id);
+                }
+            }
+            TermMsg::Full(false) => return self.toggle_drop(),
+            TermMsg::DropFocus(on) => self.drop_focus(on),
+            TermMsg::DropEdge => self.term_drop_drag = true,
+            TermMsg::SlideTick => self.slide_tick(),
             TermMsg::Close(id) => self.request_close_tab(id),
             TermMsg::PaneResize(pane_grid::ResizeEvent { split, ratio }) => {
                 if let Some(tab) = self.shown_tab() {
@@ -3225,8 +3305,8 @@ impl App {
             }
             TermMsg::Mouse(id, mouse) => {
                 // A press in another split pane gives it the keys.
-                if matches!(mouse, Mouse::Down { .. }) && self.screen.term() != Some(&id) {
-                    self.show_term(id);
+                if matches!(mouse, Mouse::Down { .. }) && self.keys_term() != Some(id) {
+                    self.show_in_place(id);
                 }
                 let Some(t) = self.term_mut(id) else { return Task::none() };
                 match t.mouse(mouse) {
@@ -3304,6 +3384,9 @@ impl App {
                     }
                 }
             }
+            // Not while the drop-down slides or its edge is dragged (the
+            // shell would redraw on every frame): the grid asks again after.
+            TermMsg::Resize(..) if self.term_slide.is_some() || self.term_drop_drag => {}
             TermMsg::Resize(id, cols, lines) => {
                 let m = self.term_metrics(id);
                 if let Some(t) = self.term_mut(id) {
@@ -3408,11 +3491,13 @@ impl App {
         mods: keyboard::Modifiers,
         text: Option<&str>,
     ) -> Task<Message> {
-        let Some(&id) = self.screen.term() else { return Task::none() };
+        let Some(id) = self.keys_term() else { return Task::none() };
         // The cursor shows while typing.
         self.term_blink = Blink::default();
         let reserved = [
             Command::ToggleTerminal,
+            Command::InternalTerminal,
+            Command::DropTerminal,
             Command::NewTerminal,
             Command::NextTerminal,
             Command::PrevTerminal,
@@ -3522,7 +3607,13 @@ impl App {
         Task::none()
     }
 
+    /// The whole-window terminal: the tabs and terminal `id`'s tab.
     pub(super) fn term_view(&self, id: u64) -> Element<'_, Message> {
+        column![self.term_tabs_view(true), self.term_body(id)].into()
+    }
+
+    /// The panes of the tab holding terminal `id` (focused), its find bar.
+    fn term_body(&self, id: u64) -> Element<'_, Message> {
         let colors = theme::c();
         let Some(t) = self.term(id) else { return Space::new(Length::Fill, Length::Fill).into() };
         let Some(tab) = self.tab_of(id).map(|i| &self.term_tabs[i]) else {
@@ -3530,9 +3621,9 @@ impl App {
         };
         let bindings = self.keymap.bindings();
         let back = keymap::Keymap::keys_for(&bindings, Command::ToggleTerminal).first().map(|k| k.to_string());
-        // The terminal area's width (the sidebar takes the rest), less the footer's padding and spacing.
-        let total = self.area_width() - 20.0 - 12.0;
-        // The keys are in the sidebar's "(?)"; a footer only points out a missing way back.
+        // The terminal area's width, less the footer's padding and spacing.
+        let total = self.window_width - 20.0 - 12.0;
+        // The keys are in the tabs' "(?)"; a footer only points out a missing way back.
         let footer = back.is_none().then(|| {
             row![
                 Space::with_width(Length::Fill),
@@ -3631,216 +3722,6 @@ impl App {
             })
             .into()
     }
-
-    /// The sidebar on the right: Files, one entry per terminal (middle-click
-    /// or x closes it) and "+".
-    pub(super) fn term_side_view(&self) -> Element<'_, Message> {
-        let c = theme::c();
-        let shown = self.screen.term().copied();
-        // Over the panels only short entries fit; the x is left out (middle-click still closes).
-        let collapsed = self.screen.is_none();
-        // Rows have fixed heights so the accent bar beside them matches and the
-        // list doesn't jump when a program starts or ends (expanded terminal
-        // entries always have room for the program line).
-        let line_h = 24.0;
-        let term_h = if collapsed { line_h } else { 34.0 };
-        let entry = |content: Element<'static, Message>,
-                     tip: Option<String>,
-                     current: bool,
-                     press: TermMsg,
-                     close: Option<u64>,
-                     h: f32|
-         -> Element<'static, Message> {
-            let content = container(content).width(Length::Fill).height(Length::Fill).align_y(alignment::Vertical::Center);
-            let content = if collapsed { content.align_x(alignment::Horizontal::Center) } else { content };
-            let name = button(content)
-                .on_press(Message::Term(press))
-                .width(Length::Fill)
-                .height(Length::Fixed(h))
-                .padding(if collapsed { [0, 0] } else { [0, 6] })
-                .style(theme::side_entry(current));
-            // The current entry's accent bar; a transparent one keeps the others lined up.
-            let accent = if current { c.accent } else { Color::TRANSPARENT };
-            let bar = container(Space::new(Length::Fixed(3.0), Length::Fixed(h - 6.0))).style(filled(accent));
-            let mut line = Row::new().spacing(2).align_y(iced::Alignment::Center).push(bar).push(name);
-            let mut hover_x = None;
-            if let Some(id) = close.filter(|_| !collapsed) {
-                let x = button(text("\u{d7}").size(13))
-                    .on_press(Message::Term(TermMsg::Close(id)))
-                    .padding([2, 6])
-                    .style(theme::flat);
-                if current {
-                    line = line.push(x);
-                } else {
-                    // An invisible x of the same size keeps the label in place; the real
-                    // one is laid over it only while the mouse is over the entry.
-                    line = line.push(container(text("\u{d7}").size(13).color(Color::TRANSPARENT)).padding([2, 6]));
-                    hover_x = Some(
-                        container(x)
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .align_x(alignment::Horizontal::Right)
-                            .align_y(alignment::Vertical::Center),
-                    );
-                }
-            }
-            let line: Element<'_, Message> = match hover_x {
-                Some(x) => iced::widget::hover(line, x),
-                None => line.into(),
-            };
-            let mut line: Element<'_, Message> = container(line).clip(true).width(Length::Fill).into();
-            if let Some(tip) = tip {
-                line = tooltip(
-                    line,
-                    // Advanced: fonts fall back (Segoe UI Symbol), so a title's
-                    // icons (Claude Code's ✳ and braille spinner) show.
-                    container(text(tip).size(12).shaping(iced::widget::text::Shaping::Advanced)).padding([3, 8]).max_width(420).style(theme::drag_label),
-                    tooltip::Position::Left,
-                )
-                .into();
-            }
-            let line: Element<'_, Message> = match close {
-                Some(id) => mouse_area(line).on_middle_press(Message::Term(TermMsg::Close(id))).into(),
-                // Files sits in its own band, above a separator line.
-                None => container(line).padding([2, 0]).width(Length::Fill).style(filled(c.header)).into(),
-            };
-            line
-        };
-        let mut list = Column::new().spacing(2).width(Length::Fill);
-        // Files: the system's folder icon (what the panels show for a folder), the word if there is none.
-        let files: Element<'static, Message> = match self.icon(&std::env::temp_dir(), true) {
-            // Centred in its band in both modes.
-            Some(icon) => container(iced::widget::image(icon).width(16.0).height(16.0))
-                .width(Length::Fill)
-                .align_x(alignment::Horizontal::Center)
-                .into(),
-            None => text(if collapsed { "F" } else { "Files" })
-                .size(13)
-                .font(Font { weight: Weight::Bold, ..Font::DEFAULT })
-                .into(),
-        };
-        let files_tip = Some("Files: back to the panels".to_owned());
-        list = list.push(entry(files, files_tip, shown.is_none(), TermMsg::Show(None), None, line_h));
-        list = list.push(
-            container(Space::new(Length::Fill, Length::Fixed(1.0))).width(Length::Fill).style(filled(c.border)),
-        );
-        if !collapsed {
-            // Left edge = bar slot 3 + spacing 2 + button padding 6, like the entry labels.
-            let heading = text("TERMINALS").size(10).color(c.muted).font(Font { weight: Weight::Bold, ..Font::DEFAULT });
-            list = list.push(container(heading).padding([4, 11]));
-        }
-        for (i, tab) in self.term_tabs.iter().enumerate() {
-            let Some(t) = self.term(tab.focused()) else { continue };
-            let others: Vec<&TermSession> =
-                tab.ids().into_iter().filter(|&id| id != t.id).filter_map(|id| self.term(id)).collect();
-            let full = term_label(&t.dir, t.program.as_deref(), LABEL_CHARS);
-            // Any pane's cue; waiting wins over finished.
-            let cues: Vec<Attention> = std::iter::once(t).chain(others.iter().copied()).filter_map(|t| t.attention).collect();
-            let attention = cues.iter().copied().find(|a| matches!(a, Attention::Waiting)).or(cues.first().copied());
-            // A cue: a dot, in green (finished) or amber (waiting); the label keeps its colour.
-            let cue = attention.map(|a| match a {
-                Attention::Finished => c.success,
-                Attention::Waiting => c.selected,
-            });
-            let dot = |color: Color| text("\u{25cf}").size(10).color(color);
-            let content: Element<'static, Message> = if collapsed {
-                // A number badge; the cue colours its border and fill.
-                container(text(format!("{}", i + 1)).size(12))
-                    .padding([0, 5])
-                    .style(theme::badge(cue))
-                    .into()
-            } else {
-                // Folder name, the running program below it in a dimmer, smaller font.
-                let folder = text(cut(&folder_title(&t.dir), LABEL_CHARS)).size(12).wrapping(Wrapping::None);
-                let mut names = Column::new().push(folder);
-                if let Some(program) = &t.program {
-                    let program = text(cut(program, LABEL_CHARS)).size(11).color(c.muted);
-                    names = names.push(program.wrapping(Wrapping::None));
-                }
-                let mut content = Row::new()
-                    .spacing(4)
-                    .align_y(iced::Alignment::Center)
-                    .push(container(names).width(Length::Fill).clip(true));
-                if let Some(color) = cue {
-                    content = content.push(dot(color));
-                }
-                // Split: how many panes the entry holds.
-                if !others.is_empty() {
-                    content = content.push(text(format!("({})", others.len() + 1)).size(11).color(c.muted));
-                }
-                content.into()
-            };
-            let mut tip = t.dir.display().to_string();
-            if collapsed {
-                tip = format!("{}: {full}\n{tip}", i + 1);
-            }
-            if let Some(program) = &t.program {
-                tip.push_str(&format!("\nRunning: {program}"));
-            }
-            if let Some(title) = &t.osc_title {
-                tip.push_str(&format!("\nTitle: {title}"));
-            }
-            if let Some(a) = t.attention {
-                tip.push_str(&format!("\n{}", a.tip()));
-            }
-            if !others.is_empty() {
-                tip.push_str(&format!("\n\nSplit with {}:", others.len()));
-                for o in &others {
-                    tip.push_str(&format!("\n{}", term_label(&o.dir, o.program.as_deref(), 60)));
-                    if let Some(a) = o.attention {
-                        tip.push_str(&format!(" ({})", a.tip()));
-                    }
-                }
-            }
-            let (current, press) = (shown == Some(t.id), TermMsg::Show(Some(t.id)));
-            list = list.push(entry(content, Some(tip), current, press, Some(t.id), term_h));
-        }
-        let new_content: Element<'static, Message> = if collapsed {
-            text("+").size(13).into()
-        } else {
-            let bindings = self.keymap.bindings();
-            let key = keymap::Keymap::keys_for(&bindings, Command::NewTerminal).first().map(|k| k.to_string());
-            let mut r = Row::new()
-                .spacing(8)
-                .align_y(iced::Alignment::Center)
-                // "+ New terminal" plus "Ctrl+Shift+T" don't both fit in the sidebar: the key got clipped.
-                .push(text(if key.is_some() { "+ New" } else { "+ New terminal" }).size(12).wrapping(Wrapping::None));
-            if let Some(key) = key {
-                r = r.push(Space::with_width(Length::Fill));
-                r = r.push(text(key).size(11).color(c.muted).wrapping(Wrapping::None));
-            }
-            r.into()
-        };
-        let content = container(new_content).width(Length::Fill).height(Length::Fill).align_y(alignment::Vertical::Center);
-        let content = if collapsed { content.align_x(alignment::Horizontal::Center) } else { content.clip(true) };
-        let new_button = button(content)
-            .on_press(Message::Term(TermMsg::New))
-            .width(Length::Fill)
-            .height(Length::Fixed(line_h))
-            .padding(if collapsed { [0, 0] } else { [0, 6] })
-            .style(theme::side_entry(false));
-        // The same 3px bar slot + spacing as the entries, so the label lines up with theirs.
-        list = list.push(
-            Row::new()
-                .spacing(2)
-                .align_y(iced::Alignment::Center)
-                .push(Space::with_width(Length::Fixed(3.0)))
-                .push(new_button),
-        );
-        let line = container(Space::new(Length::Fixed(1.0), Length::Fill)).style(filled(c.border));
-        // Over a terminal: the "(?)" with every terminal key at the bottom.
-        let mut side = Column::new().push(container(list).height(Length::Fill));
-        if !collapsed {
-            let bindings = self.keymap.bindings();
-            let key = |cmd| keymap::Keymap::keys_for(&bindings, cmd).first().map(|k| k.to_string());
-            let tip = theme::key_hints_tip_owned::<Message>("keys", &term_key_tip(&key));
-            side = side.push(container(tip).width(Length::Fill).align_x(alignment::Horizontal::Center).padding([2, 4]));
-        }
-        row![line, container(side).padding(4).width(Length::Fill).height(Length::Fill).style(filled(c.bg))]
-            .width(Length::Fixed(self.term_side_w()))
-            .height(Length::Fill)
-            .into()
-    }
 }
 
 /// Entry `index` of `count` moved by `delta`, around.
@@ -3859,10 +3740,13 @@ fn next_terminal(order: &[u64], current: u64, delta: isize) -> Option<u64> {
 }
 
 /// The terminal to show when `closed` of `order` ends: the one before it,
-/// or Files (`None`) when it was the first.
+/// the next one when it was the first, `None` when it was the only one.
 fn fallback_after_close(order: &[u64], closed: u64) -> Option<u64> {
     let pos = order.iter().position(|&id| id == closed)?;
-    pos.checked_sub(1).map(|i| order[i])
+    match pos.checked_sub(1) {
+        Some(i) => Some(order[i]),
+        None => order.get(1).copied(),
+    }
 }
 
 #[cfg(test)]
@@ -4519,8 +4403,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_cycles_around_files_and_terminals() {
-        // Files + 2 terminals = 3 entries.
+    fn tabs_cycle_around() {
         assert_eq!(cycle(0, 3, 1), 1);
         assert_eq!(cycle(2, 3, 1), 0);
         assert_eq!(cycle(0, 3, -1), 2);
@@ -4530,10 +4413,10 @@ mod tests {
     }
 
     #[test]
-    fn closing_falls_back_to_the_entry_before() {
+    fn closing_falls_back_to_the_tab_before() {
         assert_eq!(fallback_after_close(&[4, 7, 9], 9), Some(7));
         assert_eq!(fallback_after_close(&[4, 7, 9], 7), Some(4));
-        assert_eq!(fallback_after_close(&[4, 7, 9], 4), None);
+        assert_eq!(fallback_after_close(&[4, 7, 9], 4), Some(7));
         assert_eq!(fallback_after_close(&[4], 4), None);
         assert_eq!(fallback_after_close(&[4], 5), None);
     }
@@ -4640,7 +4523,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_labels() {
+    fn tab_labels() {
         let docs = Path::new(r"C:\Users\me\Documents");
         assert_eq!(term_label(docs, None, 18), "Documents");
         assert_eq!(term_label(docs, Some("ping"), 18), "Documents \u{b7} ping");
@@ -4674,8 +4557,8 @@ mod tests {
         );
         assert_eq!(switch_tip(s("Alt+Up"), s("Ctrl+Down"), None), "Alt+Up / Ctrl+Down: switch");
         assert_eq!(switch_tip(None, s("F2"), None), "F2: next");
-        assert_eq!(switch_tip(None, None, s("Ctrl+T")), "Sidebar: switch \u{b7} Ctrl+T: new");
-        assert_eq!(switch_tip(None, None, None), "The sidebar on the right switches terminals");
+        assert_eq!(switch_tip(None, None, s("Ctrl+T")), "Tabs: switch \u{b7} Ctrl+T: new");
+        assert_eq!(switch_tip(None, None, None), "The tabs at the top switch terminals");
     }
 
     #[test]

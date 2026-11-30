@@ -58,6 +58,10 @@ pub struct Session {
     /// from `config.toml`'s `terminal_font_size`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub terminal_zoom: i32,
+    /// Height of the drop-down terminal as a share of the window's (dragged
+    /// at its bottom edge); `None` = the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_drop: Option<f32>,
     /// Text size steps the panels' file lists are zoomed by (Ctrl++ / Ctrl+-,
     /// Ctrl+wheel over the panels).
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -226,6 +230,7 @@ mod tests {
             recent_commands: vec!["cm_MkDir".into(), "cm_Copy".into()],
             skipped_update: Some("0.9.1".into()),
             terminal_zoom: -2,
+            terminal_drop: Some(0.625),
             panel_zoom: 3,
             hide_markdown_toc: true,
             split: 0.3,

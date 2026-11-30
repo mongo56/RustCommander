@@ -75,6 +75,11 @@ pub struct Config {
     /// Flash the taskbar button when a terminal wants attention (bell, a
     /// command finished, a program waits) while the window isn't focused.
     pub terminal_bell_flash: bool,
+    /// The drop-down terminal (the key left of 1) pushes the panels down
+    /// instead of covering their top part.
+    pub terminal_dropdown_push: bool,
+    /// The drop-down terminal slides down and up (off: it appears at once).
+    pub terminal_dropdown_slide: bool,
     /// Edge of the thumbnail view's pictures in pixels (Ctrl+Shift+F5);
     /// 0 = the default, see [`Config::thumbnail_size`].
     pub thumbnail_size: u32,
@@ -173,6 +178,8 @@ impl Default for Config {
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             terminal_bold_is_bright: false,
             terminal_bell_flash: true,
+            terminal_dropdown_push: false,
+            terminal_dropdown_slide: true,
             thumbnail_size: 0,
             keys: BTreeMap::new(),
             colors: BTreeMap::new(),
@@ -597,6 +604,14 @@ fn template(editor: &str, compare: CompareState) -> String {
          # in front. It stops when you switch back. No sound.\n\
          terminal_bell_flash = true\n\
          \n\
+         # The key left of 1 slides the built-in terminal down over the panels and\n\
+         # up again (F9 shows it in the whole window). true = it pushes the panels\n\
+         # down instead of covering their top part.\n\
+         terminal_dropdown_push = false\n\
+         \n\
+         # The drop-down terminal slides; false = it appears and goes at once.\n\
+         terminal_dropdown_slide = true\n\
+         \n\
          # Show hidden and system files at the first start (Ctrl+H toggles them per tab).\n\
          show_hidden = false\n\
          \n\
@@ -881,6 +896,11 @@ key = \"F7\"
         assert!(config.terminal_bell_flash);
         assert!(!parse("terminal_bell_flash = false").unwrap().terminal_bell_flash);
         assert!(parse(&template("", CompareState::default())).unwrap().terminal_bell_flash);
+        assert!(!config.terminal_dropdown_push && config.terminal_dropdown_slide);
+        assert!(parse("terminal_dropdown_push = true").unwrap().terminal_dropdown_push);
+        assert!(!parse("terminal_dropdown_slide = false").unwrap().terminal_dropdown_slide);
+        let template = parse(&template("", CompareState::default())).unwrap();
+        assert!(!template.terminal_dropdown_push && template.terminal_dropdown_slide);
     }
 
     #[test]

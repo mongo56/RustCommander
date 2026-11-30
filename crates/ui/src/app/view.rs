@@ -83,17 +83,13 @@ impl App {
             Some(Screen::MultiRename(mr)) => self.multi_rename_view(mr),
             Some(Screen::Viewer(v)) => self.viewer_view(v),
             Some(Screen::Term(id)) => self.term_view(*id),
-            None => container(column![panels, hline(), self.jobs_view(), self.bottom_bar()])
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(filled(theme::c().bg))
-                .into(),
-        };
-
-        let base: Element<'_, Message> = if self.term_side_w() > 0.0 {
-            row![base, self.term_side_view()].into()
-        } else {
-            base
+            None => self.with_drop(
+                container(column![panels, hline(), self.jobs_view(), self.bottom_bar()])
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(filled(theme::c().bg))
+                    .into(),
+            ),
         };
 
         let modal = self
@@ -243,6 +239,10 @@ impl App {
                 let verb = if self.modifiers.shift() { "Move" } else { "Copy" };
                 let what = describe(&drag.sources);
                 match self.drop_target(drag) {
+                    _ if self.mouse_over_drop() => {
+                        let paths = if drag.sources.len() == 1 { "its path" } else { "their paths" };
+                        format!("{what}: type {paths} in the terminal")
+                    }
                     Some(target) => {
                         let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
                         format!("{verb} {what} → {}", name.unwrap_or_else(|| target.display().to_string()))
@@ -1318,7 +1318,10 @@ impl App {
                 Some(line) => line.into(),
                 None => Space::with_width(0).into(),
             };
-            return container(row![status, Space::with_width(Length::Fill), hint].spacing(theme::SPACING_LOOSE).align_y(Alignment::Center))
+            let badges: Element<'_, Message> = self.term_badges().unwrap_or_else(|| Space::with_width(0).into());
+            return container(
+                row![status, Space::with_width(Length::Fill), badges, hint].spacing(theme::SPACING_LOOSE).align_y(Alignment::Center),
+            )
                 .padding([1, 10])
                 .width(Length::Fill)
                 .clip(true)
@@ -1342,11 +1345,14 @@ impl App {
         }))
         .spacing(6);
 
-        column![
-            self.status_clickable(with_tip(container(status.wrapping(Wrapping::None)).padding([3, 10]).clip(true).into())),
-            container(fkeys).padding(Padding { top: 0.0, right: 8.0, bottom: 8.0, left: 8.0 }),
-        ]
-        .into()
+        let status = self.status_clickable(with_tip(container(status.wrapping(Wrapping::None)).padding([3, 10]).clip(true).into()));
+        let status: Element<'_, Message> = match self.term_badges() {
+            Some(badges) => row![container(status).width(Length::Fill), container(badges).padding([0, 10])]
+                .align_y(Alignment::Center)
+                .into(),
+            None => status,
+        };
+        column![status, container(fkeys).padding(Padding { top: 0.0, right: 8.0, bottom: 8.0, left: 8.0 })].into()
     }
 
     /// Roughly how many path characters fit in a panel's path bar.

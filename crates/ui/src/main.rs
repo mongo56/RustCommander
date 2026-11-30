@@ -10,6 +10,7 @@ mod terminal;
 mod icon;
 mod icon_art;
 mod keymap;
+mod press_probe;
 mod ring;
 mod scrollbar;
 mod hotlist;

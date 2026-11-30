@@ -4,7 +4,8 @@
 //! unbinding F7 leaves Ctrl+F7, Shift+F7 etc. as they were (unbound unless
 //! `DEFAULTS` or `[keys]` names them).
 
-use iced::keyboard::{key::Named, Key, Modifiers};
+use iced::keyboard::key::{Code, Named, Physical};
+use iced::keyboard::{Key, Modifiers};
 use rc_core::{Command, SortKey};
 use std::collections::{BTreeMap, HashMap};
 
@@ -90,6 +91,12 @@ impl Keymap {
     /// modifiers (Ctrl+F7 is not F7).
     pub fn command(&self, key: &Key, m: Modifiers) -> Option<Command> {
         self.command_of(&key_name(key, m)?)
+    }
+
+    /// The command bound to a key by its place on the keyboard (`PHYSICAL`,
+    /// e.g. `backquote`), whatever the layout makes it type.
+    pub fn command_physical(&self, key: &Physical, m: Modifiers) -> Option<Command> {
+        self.command_of(&physical_name(key, m)?)
     }
 
     /// The function-key bar: (key label, command bound to exactly that key,
@@ -223,6 +230,7 @@ pub fn display_key(name: &str) -> String {
         "insert" => "Ins".to_owned(),
         "delete" => "Del".to_owned(),
         "escape" => "Esc".to_owned(),
+        "backquote" => "Backquote".to_owned(),
         other => other.to_uppercase(),
     };
     let mut out = String::new();
@@ -275,6 +283,19 @@ const NAMED: &[(&str, Named)] = &[
     ("f12", Named::F12),
 ];
 
+/// Keys bound by their place on the keyboard rather than what they type:
+/// `backquote` is the key left of 1 (`` ` `` / `~` on a US layout, the dead
+/// key `¸` on a Slovenian one), the same key on every layout.
+const PHYSICAL: &[(&str, Code)] = &[("backquote", Code::Backquote)];
+
+/// Canonical name of a key press by its place on the keyboard (`PHYSICAL`),
+/// e.g. `shift+backquote`; `None` for the other keys.
+pub fn physical_name(key: &Physical, m: Modifiers) -> Option<String> {
+    let Physical::Code(code) = key else { return None };
+    let base = PHYSICAL.iter().find(|(_, c)| c == code)?.0;
+    Some(join(m.control(), m.alt(), m.shift(), m.logo(), base))
+}
+
 /// Canonical name of a key press: modifiers in a fixed order, then the key,
 /// all lower case, e.g. `ctrl+shift+f5`, `alt+o`.
 pub fn key_name(key: &Key, m: Modifiers) -> Option<String> {
@@ -322,7 +343,7 @@ pub fn parse_key(text: &str) -> Option<String> {
         // Aliases map to the first (canonical) name of the same key.
         Some((_, named)) => NAMED.iter().find(|(_, n)| n == named)?.0,
         None if base.chars().count() == 1 => base,
-        None => return None,
+        None => PHYSICAL.iter().find(|(name, _)| *name == base)?.0,
     };
     Some(join(ctrl, alt, shift, logo, base))
 }
@@ -358,6 +379,7 @@ const DEFAULTS: &[(&str, Command)] = {
         ("f7", MakeDir),
         ("f8", Delete),
         ("f9", InternalTerminal),
+        ("backquote", DropTerminal),
         ("f10", Configuration),
         // Shift+cursor keys move and extend the selection from the anchor
         // (`App::run` checks the Shift state).
@@ -472,6 +494,23 @@ mod tests {
         assert_eq!(parse_key("foo+a").as_deref(), None);
         assert_eq!(parse_key("ctrl+foo").as_deref(), None);
         assert_eq!(parse_key("").as_deref(), None);
+        assert_eq!(parse_key("Ctrl+Backquote").as_deref(), Some("ctrl+backquote"));
+    }
+
+    #[test]
+    fn the_key_left_of_1_is_bound_by_its_place() {
+        let map = Keymap::default();
+        let key = Physical::Code(Code::Backquote);
+        assert_eq!(map.command_physical(&key, Modifiers::empty()), Some(Command::DropTerminal));
+        // Shift+it still types (in a terminal: the character).
+        assert_eq!(map.command_physical(&key, Modifiers::SHIFT), None);
+        assert_eq!(map.command_physical(&Physical::Code(Code::Digit1), Modifiers::empty()), None);
+        // What it types on a US layout isn't bound.
+        assert_eq!(map.command(&Key::Character("`".into()), Modifiers::empty()), None);
+        let keys = BTreeMap::from([("Backquote".to_owned(), String::new()), ("Ctrl+Backquote".to_owned(), "cm_DropTerminal".to_owned())]);
+        let map = Keymap::new(&keys).unwrap();
+        assert_eq!(map.command_physical(&key, Modifiers::empty()), None);
+        assert_eq!(map.command_physical(&key, Modifiers::CTRL), Some(Command::DropTerminal));
     }
 
     fn press(key: Key, m: Modifiers) -> (Key, Modifiers) {
@@ -633,6 +672,7 @@ mod tests {
             ("+", "+"),
             ("win+delete", "Win+Del"),
             ("f12", "F12"),
+            ("shift+backquote", "Shift+Backquote"),
         ] {
             assert_eq!(display_key(name), shown);
         }

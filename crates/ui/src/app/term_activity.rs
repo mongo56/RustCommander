@@ -30,7 +30,7 @@ const BUSY_WINDOW: Duration = Duration::from_secs(2);
 /// A busy terminal whose title stays the same this long went idle.
 pub(super) const IDLE_AFTER: Duration = Duration::from_millis(1500);
 
-/// Why a terminal's sidebar entry is highlighted.
+/// Why a terminal's tab (and status line badge) is highlighted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Attention {
     /// A command that ran a while finished (back at the prompt).
@@ -40,7 +40,7 @@ pub(super) enum Attention {
 }
 
 impl Attention {
-    /// The sidebar entry's tooltip line.
+    /// The tab's tooltip line.
     pub(super) fn tip(self) -> &'static str {
         match self {
             Attention::Finished => "Finished",
