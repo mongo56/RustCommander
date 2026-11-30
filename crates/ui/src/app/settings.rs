@@ -142,17 +142,16 @@ fn step(visible: &[usize], row: usize, delta: isize) -> Option<usize> {
     visible.get(to as usize).copied()
 }
 
-/// `Command::ALL` narrowed to the commands matching `query` (all when it has no words).
+/// `Command::ALL` narrowed to the commands matching `query` (all when it
+/// has no words; a word can also be in the group's name), in the palette's
+/// groups (`palette::by_group`).
 fn filter_commands(query: &str, bindings: &[(String, Command)]) -> Vec<Command> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    Command::ALL
-        .iter()
-        .copied()
-        .filter(|&cmd| {
-            let keys = keymap::Keymap::keys_for(bindings, cmd).join(", ");
-            words.iter().all(|w| palette::word_score(w, cmd, &keys).is_some())
-        })
-        .collect()
+    palette::by_group(Command::ALL.iter().copied().filter(|&cmd| {
+        let keys = keymap::Keymap::keys_for(bindings, cmd).join(", ");
+        let group = palette::group_of(cmd).name().to_lowercase();
+        words.iter().all(|w| palette::word_score(w, cmd, &keys).is_some() || group.contains(w.as_str()))
+    }))
 }
 
 /// Focusing an id no widget has takes the focus from every text box.
@@ -1475,7 +1474,26 @@ impl App {
                         .padding(theme::PAD_NORMAL)
                         .into()
                 } else {
-                    Column::with_children(rows).into()
+                    // A heading before each group's first row (not a row itself: the row indexes stay).
+                    let mut list = Column::new();
+                    let mut last = None;
+                    for (&cmd, row_el) in shown.iter().zip(rows) {
+                        let group = palette::group_of(cmd);
+                        if last != Some(group) {
+                            last = Some(group);
+                            list = list.push(
+                                container(
+                                    text(group.name().to_uppercase())
+                                        .size(10)
+                                        .color(colors.muted)
+                                        .font(iced::Font { weight: iced::font::Weight::Bold, ..iced::Font::DEFAULT }),
+                                )
+                                .padding(iced::Padding { top: 10.0, right: 14.0, bottom: 2.0, left: 14.0 }),
+                            );
+                        }
+                        list = list.push(row_el);
+                    }
+                    list.into()
                 }
             }
             Page::Colors => {
@@ -1845,9 +1863,16 @@ mod tests {
     }
 
     #[test]
-    fn empty_filter_lists_every_command_in_order() {
-        assert_eq!(found(""), Command::ALL.to_vec());
-        assert_eq!(found("  "), Command::ALL.to_vec());
+    fn empty_filter_lists_every_command_by_group() {
+        let all = found("");
+        assert_eq!(all, palette::by_group(Command::ALL.iter().copied()));
+        assert_eq!(all.len(), Command::ALL.len());
+        assert_eq!(found("  "), all);
+        // Groups stay together, in the palette's order.
+        let order = |c: Command| palette::Group::ALL.iter().position(|&g| g == palette::group_of(c));
+        assert!(all.windows(2).all(|w| order(w[0]) <= order(w[1])));
+        // A group's name finds its commands.
+        assert!(found("network").contains(&Command::Disconnect));
     }
 
     #[test]
@@ -1860,8 +1885,9 @@ mod tests {
         assert!(found("MKDIR").contains(&Command::MakeDir));
         assert!(found("new tab").contains(&Command::NewTab));
         assert!(found("zzzz").is_empty());
-        // The usual order is kept.
+        // The usual order is kept within a group.
         let at = |c: Command| Command::ALL.iter().position(|&x| x == c);
-        assert!(found("copy").windows(2).all(|w| at(w[0]) < at(w[1])));
+        let copy = found("copy");
+        assert!(copy.windows(2).all(|w| palette::group_of(w[0]) != palette::group_of(w[1]) || at(w[0]) < at(w[1])));
     }
 }

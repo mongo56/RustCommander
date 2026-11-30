@@ -93,14 +93,11 @@ pub(super) fn filter<'a>(
 /// hard-coded keys.
 pub(super) fn sections(keymap: &keymap::Keymap, users: &[(String, String, String)]) -> Vec<Section> {
     let bindings = keymap.bindings();
-    let commands = Command::ALL
-        .iter()
-        .map(|&cmd| Item {
-            keys: keymap::Keymap::keys_for(&bindings, cmd).join(", "),
-            text: cmd.description().to_owned(),
-            id: cmd.id(),
-        })
-        .collect();
+    let item = |cmd: Command| Item {
+        keys: keymap::Keymap::keys_for(&bindings, cmd).join(", "),
+        text: cmd.description().to_owned(),
+        id: cmd.id(),
+    };
     let fixed = |title, keys: &[(&str, &str)]| Section {
         title,
         items: keys
@@ -112,13 +109,20 @@ pub(super) fn sections(keymap: &keymap::Keymap, users: &[(String, String, String
             })
             .collect(),
     };
-    let mut out = vec![Section {
-        title: "Commands (rebind in the settings, F10, or config.toml [keys], Ctrl+,)",
-        items: commands,
-    }];
+    // The commands in the palette's groups (`palette::Group`).
+    let mut out = vec![fixed(
+        "Key bindings",
+        &[("F10, Ctrl+,", "Every command below can be bound to other keys: the settings' Key bindings page (F10), or config.toml [keys] (Ctrl+,)")],
+    )];
+    for group in palette::Group::ALL.into_iter().filter(|&g| g != palette::Group::User) {
+        let items: Vec<Item> = Command::ALL.iter().copied().filter(|&c| palette::group_of(c) == group).map(item).collect();
+        if !items.is_empty() {
+            out.push(Section { title: group.help_title(), items });
+        }
+    }
     if !users.is_empty() {
         out.push(Section {
-            title: "User commands (config.toml [[user_commands]], Ctrl+,)",
+            title: palette::Group::User.help_title(),
             items: users
                 .iter()
                 .map(|(label, run, keys)| Item { keys: keys.clone(), text: format!("{label} - {run}"), id: "" })
@@ -341,16 +345,25 @@ impl App {
 mod tests {
     use super::*;
 
+    /// The command items of `all`, over every group's section.
+    fn commands(all: &[Section]) -> Vec<&Item> {
+        all.iter().filter(|s| s.title.starts_with("Commands: ")).flat_map(|s| &s.items).collect()
+    }
+
     #[test]
     fn every_command_is_listed_once() {
         let all = sections(&keymap::Keymap::default(), &[]);
-        assert_eq!(all[0].items.len(), Command::ALL.len());
-        let help = all[0]
-            .items
-            .iter()
-            .find(|i| i.id == "cm_HelpIndex")
-            .unwrap();
+        let listed = commands(&all);
+        assert_eq!(listed.len(), Command::ALL.len());
+        let mut ids: Vec<&str> = listed.iter().map(|i| i.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), Command::ALL.len());
+        let help = listed.iter().find(|i| i.id == "cm_HelpIndex").unwrap();
         assert_eq!(help.keys, "F1");
+        // In their groups: the terminal ones together.
+        let term = all.iter().find(|s| s.title == "Commands: terminal").unwrap();
+        assert!(term.items.iter().any(|i| i.id == Command::DropTerminal.id()));
         assert!(all
             .iter()
             .all(|s| !s.items.is_empty() && s.items.iter().all(|i| !i.text.is_empty())));
@@ -360,10 +373,11 @@ mod tests {
     fn lists_user_commands_after_the_built_in_ones() {
         let users = [("User: Code".to_owned(), "code %P".to_owned(), "Ctrl+Alt+1".to_owned())];
         let all = sections(&keymap::Keymap::default(), &users);
-        assert_eq!(all[0].items.len(), Command::ALL.len());
-        assert!(all[1].title.starts_with("User commands"));
-        assert_eq!(all[1].items[0].keys, "Ctrl+Alt+1");
-        assert!(all[1].items[0].text.contains("code %P"));
+        assert_eq!(commands(&all).len(), Command::ALL.len());
+        let at = all.iter().position(|s| s.title.starts_with("User commands")).unwrap();
+        assert!(all[at - 1].title.starts_with("Commands: "));
+        assert_eq!(all[at].items[0].keys, "Ctrl+Alt+1");
+        assert!(all[at].items[0].text.contains("code %P"));
     }
 
     #[test]

@@ -48,7 +48,7 @@ pub(super) enum Group {
 }
 
 impl Group {
-    const ALL: [Group; 10] = [
+    pub(super) const ALL: [Group; 10] = [
         Group::Files,
         Group::Navigation,
         Group::Selection,
@@ -61,7 +61,7 @@ impl Group {
         Group::User,
     ];
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Group::Files => "Files",
             Group::Navigation => "Navigation",
@@ -76,6 +76,22 @@ impl Group {
         }
     }
 
+    /// The F1 help's section title of the group's commands.
+    pub(super) fn help_title(self) -> &'static str {
+        match self {
+            Group::Files => "Commands: files",
+            Group::Navigation => "Commands: navigation",
+            Group::Selection => "Commands: selection",
+            Group::View => "Commands: view and sort",
+            Group::Tools => "Commands: tools",
+            Group::Tabs => "Commands: tabs",
+            Group::Terminal => "Commands: terminal",
+            Group::Network => "Commands: network",
+            Group::App => "Commands: app",
+            Group::User => "User commands (config.toml [[user_commands]], Ctrl+,)",
+        }
+    }
+
     /// The groups whose name starts with `prefix` (any case; empty: all).
     fn matching(prefix: &str) -> Vec<Group> {
         let prefix = prefix.to_lowercase();
@@ -85,7 +101,7 @@ impl Group {
 
 /// The group of a built-in command (every command has one: a new command
 /// doesn't compile until it is placed here).
-fn group_of(cmd: Command) -> Group {
+pub(super) fn group_of(cmd: Command) -> Group {
     use Command::*;
     match cmd {
         Edit | EditNew | Copy | Move | CopyToClipboard | CutToClipboard | PasteFromClipboard | Rename | MultiRename
@@ -108,6 +124,13 @@ fn group_of(cmd: Command) -> Group {
         Connect | Disconnect | Network => Group::Network,
         EditConfig | Configuration | CommandPalette | Help | CheckForUpdates | Quit => Group::App,
     }
+}
+
+/// `cmds` in group order (`Group::ALL`), keeping their order within a group.
+pub(super) fn by_group(cmds: impl IntoIterator<Item = Command>) -> Vec<Command> {
+    let mut cmds: Vec<Command> = cmds.into_iter().collect();
+    cmds.sort_by_key(|&c| Group::ALL.iter().position(|&g| g == group_of(c)));
+    cmds
 }
 
 /// Commands that only do something inside a terminal (its split panes): the
