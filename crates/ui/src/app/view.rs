@@ -1259,12 +1259,7 @@ impl App {
         let (hint, hint_w) = if self.config.show_fkeys {
             (None, 0.0)
         } else {
-            let hints: Vec<theme::HintOwned> =
-                self.keymap.bar_hints().into_iter().map(|(key, what)| theme::HintOwned::new([key], what)).collect();
-            let c = theme::c();
-            // Quiet: no pill (the bar's own background), key caps barely lighter, muted action text.
-            let chip = theme::mix(c.bg, c.panel, 0.6);
-            let (line, w) = theme::key_hints_fit_on::<Message>(&hints, self.window_width * 0.45 - 20.0, c.bg, chip, c.muted);
+            let (line, w) = self.key_hints(self.window_width * 0.45 - 20.0);
             if w > 0.0 { (Some(line), w + 16.0) } else { (None, 0.0) }
         };
         let room = ((self.window_width - 20.0 - hint_w) / CHAR_W).max(0.0) as usize;
@@ -1355,11 +1350,54 @@ impl App {
         column![status, container(fkeys).padding(Padding { top: 0.0, right: 8.0, bottom: 8.0, left: 8.0 })].into()
     }
 
+    /// The status line's key hints (without the function-key bar): only the
+    /// keys of help, the command palette, the drop-down terminal and the
+    /// settings, each saying what it does in a tooltip; as many as fit in
+    /// `room` px. After the first minutes they fade further, out of the way.
+    fn key_hints(&self, room: f32) -> (Row<'_, Message>, f32) {
+        const CHAR_W: f32 = 6.6; // rough width of a size-12 character
+        const GAP: f32 = 4.0;
+        static SINCE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let faded = SINCE.get_or_init(Instant::now).elapsed() >= HINTS_BRIGHT;
+        let c = theme::c();
+        // Quiet: key caps barely lighter than the bar; fainter later.
+        let (fg, chip_bg, border) = if faded {
+            (theme::mix(c.bg, c.muted, 0.55), c.bg, theme::mix(c.bg, c.border, 0.5))
+        } else {
+            (c.dir, theme::mix(c.bg, c.panel, 0.6), c.border)
+        };
+        let left_of_1 = rc_platform::key_left_of_1();
+        let mut line = Row::new().spacing(GAP).align_y(Alignment::Center);
+        let mut used = 0.0;
+        for (key, what) in self.keymap.bar_hints() {
+            let key = keymap::key_cap(&key, left_of_1);
+            let w = key.chars().count() as f32 * CHAR_W + 12.0;
+            if used + w > room {
+                break;
+            }
+            used += w + GAP;
+            let chip = container(text(key).size(theme::SIZE_SMALL).color(fg).wrapping(Wrapping::None))
+                .padding([1, 5])
+                .style(move |_: &Theme| container::Style {
+                    background: Some(iced::Background::Color(chip_bg)),
+                    border: iced::Border { color: border, width: 1.0, radius: 3.0.into() },
+                    ..container::Style::default()
+                });
+            let tip = container(text(what).size(theme::SIZE_SMALL)).padding([3, 8]).style(theme::drag_label);
+            line = line.push(tooltip(chip, tip, tooltip::Position::Top).gap(4));
+        }
+        (line, (used - GAP).max(0.0))
+    }
+
     /// Roughly how many path characters fit in a panel's path bar.
     fn path_chars(&self, side: usize) -> usize {
         ((self.panel_width(side) - 40.0) / 7.0).max(10.0) as usize
     }
 }
+
+/// How long after the start the status line's key hints keep their normal
+/// strength (`key_hints`).
+const HINTS_BRIGHT: Duration = Duration::from_secs(180);
 
 /// The name of a hotlist submenu being created, where it will be inserted.
 fn new_submenu_row(typed: &str) -> Element<'static, Message> {

@@ -106,7 +106,8 @@ impl Keymap {
     }
 
     /// The hint shown instead of the function-key bar: the first key of
-    /// help, the command palette and the settings, as they are bound now.
+    /// help, the command palette, the drop-down terminal and the settings,
+    /// as they are bound now.
     #[cfg(test)]
     pub fn bar_hint(&self) -> String {
         self.bar_hints().iter().map(|(key, what)| format!("{key} {what}")).collect::<Vec<_>>().join(" \u{b7} ")
@@ -115,7 +116,12 @@ impl Keymap {
     /// The pairs of `bar_hint`: (key, what it does), for the ones that are bound.
     pub fn bar_hints(&self) -> Vec<(String, &'static str)> {
         let bindings = self.bindings();
-        [(Command::Help, "help"), (Command::CommandPalette, "command palette"), (Command::Configuration, "settings")]
+        [
+            (Command::Help, "help"),
+            (Command::CommandPalette, "commands"),
+            (Command::DropTerminal, "terminal"),
+            (Command::Configuration, "settings"),
+        ]
             .into_iter()
             .filter_map(|(cmd, what)| Keymap::keys_for(&bindings, cmd).first().map(|key| (key.to_string(), what)))
             .collect()
@@ -282,6 +288,16 @@ const NAMED: &[(&str, Named)] = &[
     ("f11", Named::F11),
     ("f12", Named::F12),
 ];
+
+/// `key` (a display name) as its key cap shows it: the key left of 1 as the
+/// character `left_of_1` the layout gives it (`Ctrl+¸`), for short hints.
+/// Not for `config.toml`, which needs the name.
+pub fn key_cap(key: &str, left_of_1: Option<char>) -> String {
+    match (key.strip_suffix("Backquote"), left_of_1) {
+        (Some(mods), Some(c)) => format!("{mods}{c}"),
+        _ => key.to_owned(),
+    }
+}
 
 /// Keys bound by their place on the keyboard rather than what they type:
 /// `backquote` is the key left of 1 (`` ` `` / `~` on a US layout, the dead
@@ -495,6 +511,14 @@ mod tests {
         assert_eq!(parse_key("ctrl+foo").as_deref(), None);
         assert_eq!(parse_key("").as_deref(), None);
         assert_eq!(parse_key("Ctrl+Backquote").as_deref(), Some("ctrl+backquote"));
+    }
+
+    #[test]
+    fn key_caps_show_the_layouts_character() {
+        assert_eq!(key_cap("Backquote", Some('\u{b8}')), "\u{b8}");
+        assert_eq!(key_cap("Ctrl+Backquote", Some('`')), "Ctrl+`");
+        assert_eq!(key_cap("Backquote", None), "Backquote");
+        assert_eq!(key_cap("F1", Some('`')), "F1");
     }
 
     #[test]
@@ -728,7 +752,7 @@ mod tests {
         assert_eq!(label(&map, "F1"), Some("Help"));
         assert_eq!(label(&map, "F2"), Some("Rename"));
         assert_eq!(label(&map, "F9"), Some("Term"));
-        assert_eq!(map.bar_hint(), "F1 help · Ctrl+Space command palette · F10 settings");
+        assert_eq!(map.bar_hint(), "F1 help · Ctrl+Space commands · Backquote terminal · F10 settings");
         assert_eq!(label(&map, "F3"), Some("View"));
         assert_eq!(label(&map, "F7"), Some("MkDir"));
         assert_eq!(label(&map, "Alt+F4"), Some("Exit"));

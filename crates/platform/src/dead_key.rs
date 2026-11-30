@@ -20,3 +20,23 @@ pub fn clear_dead_key() {
 
 #[cfg(not(windows))]
 pub fn clear_dead_key() {}
+
+/// What the key left of 1 is labelled with on the current keyboard layout
+/// (`` ` `` on a US one, `¸` on a Slovenian one, where it is a dead key).
+#[cfg(windows)]
+pub fn key_left_of_1() -> Option<char> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK};
+
+    // Scan code 0x29: the key left of 1 on every PC keyboard.
+    let code = unsafe {
+        let vk = MapVirtualKeyW(0x29, MAPVK_VSC_TO_VK);
+        MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR)
+    };
+    // The top bit marks a dead key; the character is in the low word.
+    char::from_u32(code & 0xffff).filter(|c| !c.is_control() && *c != '\0')
+}
+
+#[cfg(not(windows))]
+pub fn key_left_of_1() -> Option<char> {
+    Some('`')
+}
