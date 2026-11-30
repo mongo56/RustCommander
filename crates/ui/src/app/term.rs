@@ -19,7 +19,7 @@ mod drop;
 pub(super) use drop::{clamp_h as drop_clamp_h, DEFAULT_H as DROP_DEFAULT_H};
 
 use super::*;
-use super::term_activity::{raise, wants_cue, Activity, Attention, Check};
+use super::term_activity::{raise, wants_cue, Activity, Attention, Check, TitleCue};
 use super::term_glyphs::{self, Piece};
 use super::term_links::{Link, LinkTarget, Scan};
 use super::term_osc::{Cue, OscScan};
@@ -484,7 +484,7 @@ impl io::Read for TapPty {
         let (id, proxy) = (self.id, &self.proxy);
         self.osc.feed(&buf[..n], |cue| {
             if term_debug() {
-                eprintln!("[term {id}] {cue:?}");
+                eprintln!("{:8.3} [term {id}] {cue:?}", debug_secs());
             }
             proxy.send_event(match cue {
                 Cue::Reply(text) => TermEvent::PtyWrite(text),
@@ -577,6 +577,8 @@ pub(super) struct TermSession {
     /// Highlight of its tab while the user doesn't look at it (a
     /// command finished, the program waits); cleared when it is shown.
     attention: Option<Attention>,
+    /// When `attention` became what it is (the tooltip's "waiting 3 min").
+    attention_at: Option<Instant>,
     /// What `attention` is worked out from (`term_activity`).
     activity: Activity,
     /// Focus reporting (mode 1004): the focus last reported to the program,
@@ -653,6 +655,7 @@ impl TermSession {
             reported: None,
             selecting: false,
             attention: None,
+            attention_at: None,
             activity: Activity::default(),
             focus_report: None,
             zoom: 0,
@@ -893,6 +896,15 @@ impl TermSession {
     }
 
     /// Shown or hidden; showing brings the frame up to date.
+    /// Raises cue `a` (see `term_activity::raise`), noting when it changed;
+    /// whether the taskbar button should flash.
+    fn cue(&mut self, a: Attention, window_focused: bool, enabled: bool) -> bool {
+        if self.attention != Some(a) {
+            self.attention_at = Some(Instant::now());
+        }
+        raise(&mut self.attention, a, window_focused, enabled)
+    }
+
     fn is_visible(&self) -> bool {
         self.visible.load(Ordering::Acquire)
     }
@@ -1192,6 +1204,12 @@ fn cut(s: &str, max: usize) -> String {
 
 /// `RC_TERM_DEBUG` is set: OSC title changes and bells are logged to
 /// stderr (to see what a program sends when the attention cue misbehaves).
+/// Seconds since the first debug line, to tell when signals came.
+fn debug_secs() -> f64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
 fn term_debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("RC_TERM_DEBUG").is_some())
@@ -3349,7 +3367,7 @@ impl App {
                         t.dir = dir;
                     }
                     if let Some(a) = t.activity.program(info.program.is_some(), Instant::now()).filter(|_| cue) {
-                        flash = raise(&mut t.attention, a, focused, flash_on);
+                        flash = t.cue(a, focused, flash_on);
                     }
                     t.program = info.program;
                 }
@@ -3376,10 +3394,10 @@ impl App {
                     Check::Again(wait) => return delayed(wait, Message::Term(TermMsg::IdleCheck(id))),
                     Check::Idle => {
                         if term_debug() {
-                            eprintln!("[term {id}] title steady: waiting");
+                            eprintln!("{:8.3} [term {id}] title steady: waiting", debug_secs());
                         }
                         if cue {
-                            flash = raise(&mut t.attention, Attention::Waiting, focused, flash_on);
+                            flash = t.cue(Attention::Waiting, focused, flash_on);
                         }
                     }
                 }
@@ -3414,29 +3432,38 @@ impl App {
                     }
                     TermEvent::Title(title) => {
                         if term_debug() {
-                            eprintln!("[term {id}] title {title:?}");
+                            eprintln!("{:8.3} [term {id}] title {title:?}", debug_secs());
                         }
                         let check = t.activity.title(&title, Instant::now());
                         t.osc_title = meaningful_title(&title).then_some(title);
-                        if let Some(wait) = check {
-                            return delayed(wait, Message::Term(TermMsg::IdleCheck(id)));
+                        match check {
+                            TitleCue::Check(wait) => return delayed(wait, Message::Term(TermMsg::IdleCheck(id))),
+                            TitleCue::Waiting => {
+                                if term_debug() {
+                                    eprintln!("{:8.3} [term {id}] title says: waiting", debug_secs());
+                                }
+                                if cue {
+                                    flash = t.cue(Attention::Waiting, focused, flash_on);
+                                }
+                            }
+                            TitleCue::Nothing => {}
                         }
                     }
                     TermEvent::ResetTitle => {
                         if term_debug() {
-                            eprintln!("[term {id}] title reset");
+                            eprintln!("{:8.3} [term {id}] title reset", debug_secs());
                         }
                         t.osc_title = None;
-                        if let Some(wait) = t.activity.title("", Instant::now()) {
+                        if let TitleCue::Check(wait) = t.activity.title("", Instant::now()) {
                             return delayed(wait, Message::Term(TermMsg::IdleCheck(id)));
                         }
                     }
                     TermEvent::Bell => {
                         if term_debug() {
-                            eprintln!("[term {id}] bell");
+                            eprintln!("{:8.3} [term {id}] bell", debug_secs());
                         }
                         if cue {
-                            flash = raise(&mut t.attention, Attention::Waiting, focused, flash_on);
+                            flash = t.cue(Attention::Waiting, focused, flash_on);
                         }
                     }
                     // Answers to queries (cursor position, device attributes...):

@@ -115,7 +115,12 @@ impl OscScan {
                     cue(Cue::ProgressDone);
                 }
             }
-            Some(Osc::Progress(_)) => self.progress = true,
+            Some(Osc::Progress(state)) => {
+                if std::env::var_os("RC_TERM_DEBUG").is_some() && !self.progress {
+                    eprintln!("         progress on (state {state})");
+                }
+                self.progress = true;
+            }
             Some(Osc::KittyQuery(id)) => {
                 // Kitty's answer: the query's id, then what we support (keys
                 // `p` payload types, `o` when shown, `u` urgency levels).

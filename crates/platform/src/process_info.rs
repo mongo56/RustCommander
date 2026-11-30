@@ -22,8 +22,8 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
     }
 }
 
-/// Exe name (without `.exe`) of the program process `pid` runs: following
-/// the newest child each time down to the last one, skipping console hosts.
+/// Exe name (without `.exe`) of the program process `pid` runs: its newest
+/// child (through launchers, `LAUNCHERS`), skipping console hosts.
 /// `None` when it runs nothing.
 pub fn foreground_child(pid: u32) -> Option<String> {
     #[cfg(windows)]
@@ -129,6 +129,10 @@ struct Proc {
 /// The program `pid` runs, from a process list (see `foreground_child`). A
 /// child must not be older than its parent: parent ids aren't cleared when
 /// a parent exits, so an old process can name a reused id as its parent.
+/// Programs that only start another (`.cmd` shims of npm packages run in
+/// `cmd.exe`): the program shown is the one they run, if any.
+const LAUNCHERS: [&str; 1] = ["cmd.exe"];
+
 fn newest_descendant(procs: &[Proc], pid: u32) -> Option<String> {
     let created = |pid: u32| procs.iter().find(|p| p.pid == pid).map_or(0, |p| p.created);
     let mut at = pid;
@@ -144,6 +148,12 @@ fn newest_descendant(procs: &[Proc], pid: u32) -> Option<String> {
         let Some(child) = child else { break };
         at = child.pid;
         found = Some(child);
+        // What the user started, not what it starts in turn (Claude Code's
+        // MCP servers, a compiler's workers); only through launchers like
+        // the `cmd.exe` of a `.cmd` shim.
+        if !LAUNCHERS.contains(&child.exe.to_ascii_lowercase().as_str()) {
+            break;
+        }
     }
     found.map(|p| exe_stem(&p.exe))
 }
@@ -376,6 +386,13 @@ mod tests {
         let deeper = [p(10, 1, "cmd.exe", 100), p(12, 10, "cmd.exe", 110), p(13, 12, "node.exe", 111)];
         assert_eq!(newest_descendant(&deeper, 10).as_deref(), Some("node"));
         assert_eq!(newest_descendant(&deeper, 99), None);
+        // A program's own children (Claude Code's MCP servers) aren't it.
+        let claude = [p(10, 1, "pwsh.exe", 100), p(12, 10, "claude.exe", 110), p(13, 12, "solidcraft-cli.exe", 120)];
+        assert_eq!(newest_descendant(&claude, 10).as_deref(), Some("claude"));
+        // A shim: cmd.exe running node; an idle cmd typed at the prompt is cmd.
+        let shim = [p(10, 1, "pwsh.exe", 100), p(12, 10, "cmd.exe", 110), p(13, 12, "node.exe", 111), p(14, 13, "git.exe", 130)];
+        assert_eq!(newest_descendant(&shim, 10).as_deref(), Some("node"));
+        assert_eq!(newest_descendant(&shim[..2], 10).as_deref(), Some("cmd"));
     }
 
     #[test]

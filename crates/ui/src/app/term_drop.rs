@@ -15,7 +15,7 @@
 
 use super::*;
 use crate::press_probe::PressProbe;
-use iced::widget::{column, opaque, stack};
+use iced::widget::{column, opaque, stack, Column};
 use iced::Padding;
 
 /// Height of the drop-down as a share of the window's, at first and after
@@ -27,6 +27,74 @@ const MAX_H: f32 = 0.9;
 const SLIDE: Duration = Duration::from_millis(140);
 /// Height of the draggable bottom edge.
 const EDGE_H: f32 = 6.0;
+/// Characters of a program's title in a tab's label (`tab_label`).
+const TITLE_CHARS: usize = 30;
+
+/// A tab's label: the title the running program set (Claude Code's task,
+/// with its working / waiting sign), else the folder and the program. Only
+/// while a program runs: the shell leaves an ended program's title behind.
+fn tab_label(t: &TermSession) -> String {
+    match t.osc_title.as_deref().filter(|_| t.program.is_some()) {
+        Some(title) => cut(title.trim(), TITLE_CHARS),
+        None => term_label(&t.dir, t.program.as_deref(), LABEL_CHARS),
+    }
+}
+
+/// How long ago, roughly: `just now`, `3 min`, `2 h 5 min`.
+fn ago(d: Duration) -> String {
+    let min = d.as_secs() / 60;
+    match min {
+        0 => "just now".to_owned(),
+        1..60 => format!("{min} min"),
+        _ if min.is_multiple_of(60) => format!("{} h", min / 60),
+        _ => format!("{} h {} min", min / 60, min % 60),
+    }
+}
+
+/// Characters of a folder in a tab's tooltip (`short_dir`).
+const TIP_PATH_CHARS: usize = 48;
+
+/// `dir` for a tooltip: the user's home folder as `~`, and a long path cut
+/// in the middle to `max` characters, keeping its start and as many of its
+/// last folders as fit (`~\…\scratchpad\work`).
+fn short_dir(dir: &Path, max: usize) -> String {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    short_path(&dir.display().to_string(), home.as_deref().map(|h| h.display().to_string()).as_deref(), max)
+}
+
+/// `short_dir` with the home folder given (`None`: no `~`).
+fn short_path(path: &str, home: Option<&str>, max: usize) -> String {
+    let sep = if path.contains('\\') { '\\' } else { '/' };
+    let mut path = path.trim_end_matches(sep).to_owned();
+    if path.is_empty() || path.ends_with(':') {
+        path.push(sep);
+    }
+    if let Some(home) = home.map(|h| h.trim_end_matches(sep)).filter(|h| !h.is_empty()) {
+        let starts = path.get(..home.len()).is_some_and(|p| p.eq_ignore_ascii_case(home));
+        let rest = path.get(home.len()..).unwrap_or("");
+        if starts && (rest.is_empty() || rest.starts_with(sep)) {
+            path = format!("~{rest}");
+        }
+    }
+    if path.chars().count() <= max {
+        return path;
+    }
+    let parts: Vec<&str> = path.split(sep).collect();
+    let head = parts[0];
+    // The last folders that fit after `head\…\` (at least the last one).
+    let mut room = max.saturating_sub(head.chars().count() + 3);
+    let mut tail: Vec<&str> = Vec::new();
+    for part in parts[1..].iter().rev() {
+        let len = part.chars().count() + usize::from(!tail.is_empty());
+        if len > room && !tail.is_empty() {
+            break;
+        }
+        room = room.saturating_sub(len);
+        tail.push(part);
+    }
+    tail.reverse();
+    format!("{head}{sep}\u{2026}{sep}{}", tail.join(&sep.to_string()))
+}
 
 /// A stored height, kept within the range.
 pub(in crate::app) fn clamp_h(h: f32) -> f32 {
@@ -264,43 +332,56 @@ impl App {
         cues.iter().copied().find(|a| matches!(a, Attention::Waiting)).or(cues.first().copied())
     }
 
-    /// A tab's tooltip: its folder, program, title, cue and split panes.
-    fn tab_tip(&self, number: usize, tab: &TermTab) -> Option<String> {
+    /// A tab's tooltip card: the program's title (or folder and program) in
+    /// bold, the cue in its colour, what runs, the folder (shortened) and the
+    /// other split panes.
+    fn tab_tip(&self, tab: &TermTab) -> Option<Element<'static, Message>> {
+        let c = theme::c();
         let t = self.term(tab.focused())?;
+        let cue_line = |t: &TermSession, a: Attention| {
+            let color = match a {
+                Attention::Finished => c.success,
+                Attention::Waiting => c.selected,
+            };
+            let since = t.attention_at.map(|at| format!(" \u{b7} {}", ago(at.elapsed()))).unwrap_or_default();
+            text(format!("\u{25cf} {}{since}", a.tip())).size(12).color(color)
+        };
+        let heading = t.osc_title.clone().unwrap_or_else(|| term_label(&t.dir, t.program.as_deref(), 60));
+        let mut card = Column::new().spacing(3).push(
+            text(heading).size(13).font(Font { weight: Weight::Bold, ..Font::DEFAULT }).shaping(Shaping::Advanced),
+        );
+        if let Some(a) = t.attention {
+            card = card.push(cue_line(t, a));
+        }
+        if let Some(program) = &t.program {
+            card = card.push(text(format!("Running {program}")).size(12));
+        }
+        card = card.push(text(short_dir(&t.dir, TIP_PATH_CHARS)).size(12).color(c.muted).wrapping(Wrapping::None));
         let others: Vec<&TermSession> =
             tab.ids().into_iter().filter(|&id| id != t.id).filter_map(|id| self.term(id)).collect();
-        let mut tip = format!("{number}: {}\n{}", term_label(&t.dir, t.program.as_deref(), 60), t.dir.display());
-        if let Some(program) = &t.program {
-            tip.push_str(&format!("\nRunning: {program}"));
-        }
-        if let Some(title) = &t.osc_title {
-            tip.push_str(&format!("\nTitle: {title}"));
-        }
-        if let Some(a) = t.attention {
-            tip.push_str(&format!("\n{}", a.tip()));
-        }
         if !others.is_empty() {
-            tip.push_str(&format!("\n\nSplit with {}:", others.len()));
-            for o in &others {
-                tip.push_str(&format!("\n{}", term_label(&o.dir, o.program.as_deref(), 60)));
+            card = card.push(Space::with_height(2)).push(text(format!("Split with {}:", others.len())).size(12).color(c.muted));
+            for o in others {
+                let mut line = Row::new()
+                    .spacing(6)
+                    .push(text(term_label(&o.dir, o.program.as_deref(), 40)).size(12).wrapping(Wrapping::None));
                 if let Some(a) = o.attention {
-                    tip.push_str(&format!(" ({})", a.tip()));
+                    line = line.push(cue_line(o, a));
                 }
+                card = card.push(line);
             }
         }
-        Some(tip)
+        Some(card.into())
     }
 
-    /// `content` with a tooltip below it (Advanced shaping: a title's icons,
-    /// like Claude Code's spinner, show).
-    fn tipped<'a>(content: Element<'a, Message>, tip: String, position: tooltip::Position) -> Element<'a, Message> {
-        tooltip(
-            content,
-            container(text(tip).size(12).shaping(Shaping::Advanced)).padding([3, 8]).max_width(420).style(theme::drag_label),
-            position,
-        )
-        .gap(4)
-        .into()
+    /// `content` with a tooltip `tip` (a card) at `position`.
+    fn tipped<'a>(content: Element<'a, Message>, tip: Element<'a, Message>, position: tooltip::Position) -> Element<'a, Message> {
+        tooltip(content, container(tip).padding([5, 10]).max_width(420).style(theme::drag_label), position).gap(4).into()
+    }
+
+    /// `tipped` with a one-line text.
+    fn tipped_text<'a>(content: Element<'a, Message>, tip: String, position: tooltip::Position) -> Element<'a, Message> {
+        Self::tipped(content, text(tip).size(12).into(), position)
     }
 
     /// The tabs along the top of the terminal (whole window: `full`), with
@@ -318,7 +399,7 @@ impl App {
                 .spacing(6)
                 .align_y(iced::Alignment::Center)
                 .push(text(format!("{}", i + 1)).size(11).color(c.muted))
-                .push(text(term_label(&t.dir, t.program.as_deref(), LABEL_CHARS)).size(12).wrapping(Wrapping::None));
+                .push(text(tab_label(t)).size(12).wrapping(Wrapping::None).shaping(Shaping::Advanced));
             // A cue: a dot, in green (finished) or amber (waiting).
             if let Some(a) = self.tab_cue(tab) {
                 let color = match a {
@@ -346,7 +427,7 @@ impl App {
             )
             .on_middle_press(Message::Term(TermMsg::Close(t.id)))
             .into();
-            tabs = tabs.push(match self.tab_tip(i + 1, tab) {
+            tabs = tabs.push(match self.tab_tip(tab) {
                 Some(tip) => Self::tipped(tab_button, tip, tooltip::Position::Bottom),
                 None => tab_button,
             });
@@ -356,7 +437,7 @@ impl App {
             None => "New terminal in the active panel's folder".to_owned(),
         };
         let new_button = button(text("+").size(13)).on_press(Message::Term(TermMsg::New)).padding([2, 8]).style(theme::flat);
-        tabs = tabs.push(Self::tipped(new_button.into(), new_tip, tooltip::Position::Bottom));
+        tabs = tabs.push(Self::tipped_text(new_button.into(), new_tip, tooltip::Position::Bottom));
 
         let key = |cmd| self.first_key(cmd);
         let keys = theme::key_hints_tip_owned::<Message>("keys", &term_key_tip(&key));
@@ -366,7 +447,7 @@ impl App {
                 Some(key) => format!("{what} ({key})"),
                 None => what.to_owned(),
             };
-            Self::tipped(b.into(), tip, tooltip::Position::Bottom)
+            Self::tipped_text(b.into(), tip, tooltip::Position::Bottom)
         };
         let (switch, hide) = if full {
             (
@@ -407,7 +488,7 @@ impl App {
             Some(key) => format!("Built-in terminals: click one to show it ({key} slides the terminal down)"),
             None => "Built-in terminals: click one to show it".to_owned(),
         };
-        row = row.push(Self::tipped(text(">_").size(11).color(c.muted).into(), hint, tooltip::Position::Top));
+        row = row.push(Self::tipped_text(text(">_").size(11).color(c.muted).into(), hint, tooltip::Position::Top));
         for (i, tab) in self.term_tabs.iter().enumerate() {
             let cue = self.tab_cue(tab).map(|a| match a {
                 Attention::Finished => c.success,
@@ -419,7 +500,7 @@ impl App {
                 .style(theme::flat);
             let badge: Element<'_, Message> =
                 mouse_area(badge).on_middle_press(Message::Term(TermMsg::Close(tab.focused()))).into();
-            row = row.push(match self.tab_tip(i + 1, tab) {
+            row = row.push(match self.tab_tip(tab) {
                 Some(tip) => Self::tipped(badge, tip, tooltip::Position::Top),
                 None => badge,
             });
@@ -446,6 +527,33 @@ mod tests {
         // Not equal (the easing isn't symmetric) but the same quarter done the other way.
         assert_eq!(now - back, SLIDE - SLIDE / 4);
         assert!(at > 0.0 && at < 1.0);
+    }
+
+    #[test]
+    fn tooltip_paths_are_short() {
+        let home = Some(r"C:\Users\me");
+        assert_eq!(short_path(r"C:\Users\me", home, 48), "~");
+        assert_eq!(short_path(r"C:\Users\me\Documents", home, 48), r"~\Documents");
+        assert_eq!(short_path(r"c:\users\ME\x", home, 48), r"~\x");
+        // Another user whose name starts the same isn't home.
+        assert_eq!(short_path(r"C:\Users\mehmet\x", home, 48), r"C:\Users\mehmet\x");
+        assert_eq!(short_path(r"C:\", home, 48), r"C:\");
+        let long = r"C:\Users\me\AppData\Local\Temp\claude\05ab67c3903463b5\1c74aa48-2481\scratchpad\work";
+        assert_eq!(short_path(long, home, 30), "~\\\u{2026}\\scratchpad\\work");
+        assert_eq!(short_path(long, home, 34), "~\\\u{2026}\\1c74aa48-2481\\scratchpad\\work");
+        assert!(short_path(long, home, 30).chars().count() <= 30);
+        // A last folder longer than the room is kept whole.
+        assert_eq!(short_path(r"D:\a\averyveryverylongname", None, 10), "D:\\\u{2026}\\averyveryverylongname");
+        assert_eq!(short_path("/home/me/src/project", Some("/home/me"), 48), "~/src/project");
+    }
+
+    #[test]
+    fn waiting_times() {
+        assert_eq!(ago(Duration::from_secs(59)), "just now");
+        assert_eq!(ago(Duration::from_secs(60)), "1 min");
+        assert_eq!(ago(Duration::from_secs(59 * 60 + 59)), "59 min");
+        assert_eq!(ago(Duration::from_secs(2 * 3600)), "2 h");
+        assert_eq!(ago(Duration::from_secs(2 * 3600 + 5 * 60)), "2 h 5 min");
     }
 
     #[test]

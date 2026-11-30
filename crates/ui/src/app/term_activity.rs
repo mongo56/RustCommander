@@ -13,12 +13,15 @@
 //!   the terminal bell (`/config` -> notifications, `terminal_bell`).
 //!   Notification OSCs (777, 9, 99) and a cleared OSC 9;4 progress count as
 //!   bells too (`term_osc`, scanned on the I/O thread).
-//! - Waiting, title: Claude Code animates a spinner in its OSC title while it
-//!   works and leaves the title steady when idle. `BUSY_CHANGES` title
-//!   changes within `BUSY_WINDOW` make the terminal busy; a busy terminal
-//!   whose title then stays unchanged for `IDLE_AFTER` went idle: Waiting.
-//!   This doesn't depend on the spinner's glyphs. If it misbehaves, the bell
-//!   setting above is the fallback; `RC_TERM_DEBUG=1` logs titles and bells.
+//! - Waiting, Claude Code's title: it starts its OSC title with `✳ ` while
+//!   it waits for input (a finished turn, a permission question) and with
+//!   another symbol (a spinner frame like `◐ `) while it works. Working,
+//!   then `✳`: Waiting, at once. Titles like these don't feed the next rule.
+//! - Waiting, other animated titles: `BUSY_CHANGES` title changes within
+//!   `BUSY_WINDOW` make the terminal busy; a busy terminal whose title then
+//!   stays unchanged for `IDLE_AFTER` went idle: Waiting. This doesn't depend
+//!   on the spinner's glyphs. If it misbehaves, the bell setting above is the
+//!   fallback; `RC_TERM_DEBUG=1` logs titles and bells.
 
 use std::time::{Duration, Instant};
 
@@ -49,6 +52,39 @@ impl Attention {
     }
 }
 
+/// What a new title means (`Activity::title`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TitleCue {
+    Nothing,
+    /// Schedule an idle check after this long (`Activity::check`).
+    Check(Duration),
+    /// The program went from working to waiting for input.
+    Waiting,
+}
+
+impl TitleCue {
+    /// The check delay asked for, if any.
+    #[cfg(test)]
+    fn delay(self) -> Option<Duration> {
+        match self {
+            TitleCue::Check(d) => Some(d),
+            _ => None,
+        }
+    }
+}
+
+/// Claude Code's state in its title: `Some(true)` working (a symbol other
+/// than `✳` and a space first), `Some(false)` waiting (`✳ `), `None` for
+/// other titles.
+fn claude_state(title: &str) -> Option<bool> {
+    let mut chars = title.chars();
+    let first = chars.next()?;
+    if chars.next() != Some(' ') || first.is_ascii() || first.is_alphanumeric() {
+        return None;
+    }
+    Some(first != '\u{2733}')
+}
+
 /// What the idle check found (`Activity::check`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Check {
@@ -75,6 +111,8 @@ pub(super) struct Activity {
     busy: bool,
     /// An idle check is scheduled (at most one at a time).
     checking: bool,
+    /// Claude Code's title says it is working (`claude_state`).
+    claude_working: bool,
 }
 
 impl Activity {
@@ -87,6 +125,7 @@ impl Activity {
                 self.program_since = None;
                 // Whatever animated the title has ended with it.
                 self.busy = false;
+                self.claude_working = false;
                 if now.saturating_duration_since(since) >= MIN_RUN {
                     return Some(Attention::Finished);
                 }
@@ -96,13 +135,18 @@ impl Activity {
         None
     }
 
-    /// The OSC title is now `title`. Returns the delay of an idle check to
-    /// schedule (`check`), when one is needed and none is pending.
-    pub(super) fn title(&mut self, title: &str, now: Instant) -> Option<Duration> {
+    /// The OSC title is now `title`: Waiting when Claude Code stopped
+    /// working, else maybe the delay of an idle check to schedule (`check`),
+    /// when one is needed and none is pending.
+    pub(super) fn title(&mut self, title: &str, now: Instant) -> TitleCue {
         if title == self.title {
-            return None;
+            return TitleCue::Nothing;
         }
         title.clone_into(&mut self.title);
+        if let Some(working) = claude_state(title) {
+            let was = std::mem::replace(&mut self.claude_working, working);
+            return if was && !working { TitleCue::Waiting } else { TitleCue::Nothing };
+        }
         self.changes[self.next] = Some(now);
         self.next = (self.next + 1) % BUSY_CHANGES;
         // The oldest of the last `BUSY_CHANGES` changes.
@@ -111,9 +155,9 @@ impl Activity {
         }
         if self.busy && !self.checking {
             self.checking = true;
-            return Some(IDLE_AFTER);
+            return TitleCue::Check(IDLE_AFTER);
         }
-        None
+        TitleCue::Nothing
     }
 
     /// The scheduled idle check, at `now`.
@@ -195,7 +239,7 @@ mod tests {
     /// Titles every 100 ms from `start` for `n` frames; the check delays
     /// `title` asked for.
     fn spin(a: &mut Activity, start: Instant, n: u64) -> Vec<Duration> {
-        (0..n).filter_map(|i| a.title(&format!("{} working", i % 10), start + ms(i * 100))).collect()
+        (0..n).filter_map(|i| a.title(&format!("{} working", i % 10), start + ms(i * 100)).delay()).collect()
     }
 
     #[test]
@@ -219,11 +263,11 @@ mod tests {
         let t0 = Instant::now();
         let mut a = Activity::default();
         for i in 0..20 {
-            assert_eq!(a.title("steady", t0 + ms(i * 100)), None);
+            assert_eq!(a.title("steady", t0 + ms(i * 100)), TitleCue::Nothing);
         }
         // A title change every 1.5 s (a shell showing the command it runs).
         for i in 0..6 {
-            assert_eq!(a.title(&format!("cmd {i}"), t0 + ms(5000 + i * 1500)), None);
+            assert_eq!(a.title(&format!("cmd {i}"), t0 + ms(5000 + i * 1500)), TitleCue::Nothing);
         }
         assert_eq!(a.check(t0 + ms(20_000)), Check::Stop);
     }
@@ -248,6 +292,39 @@ mod tests {
         spin(&mut a, t0, 5);
         assert_eq!(a.program(false, t0 + ms(3000)), Some(Attention::Finished));
         assert_eq!(a.check(t0 + ms(5000)), Check::Stop);
+    }
+
+    #[test]
+    fn claude_codes_title_says_when_it_waits() {
+        let t0 = Instant::now();
+        let mut a = Activity::default();
+        // Starting up: idle without having worked is no cue.
+        assert_eq!(a.title("claude", t0), TitleCue::Nothing);
+        assert_eq!(a.title("\u{2733} Claude Code", t0 + ms(2000)), TitleCue::Nothing);
+        // A turn: working (no idle check, the frames aren't animation), then waiting.
+        assert_eq!(a.title("\u{25d0} Claude Code", t0 + ms(3000)), TitleCue::Nothing);
+        assert_eq!(a.title("\u{25d0} Subfolder listing", t0 + ms(3100)), TitleCue::Nothing);
+        for i in 0..10u64 {
+            let frame = ['\u{25d0}', '\u{25d3}', '\u{25d1}', '\u{25d2}'][(i % 4) as usize];
+            assert_eq!(a.title(&format!("{frame} Subfolder listing"), t0 + ms(3200 + i * 100)), TitleCue::Nothing);
+        }
+        assert_eq!(a.title("\u{2733} Subfolder listing", t0 + ms(5000)), TitleCue::Waiting);
+        assert_eq!(a.check(t0 + ms(9000)), Check::Stop);
+        // A permission question in the middle of a turn waits too; the same title again doesn't.
+        assert_eq!(a.title("\u{2826} Subfolder listing", t0 + ms(6000)), TitleCue::Nothing);
+        assert_eq!(a.title("\u{2733} Subfolder listing", t0 + ms(7000)), TitleCue::Waiting);
+        assert_eq!(a.title("\u{2733} Subfolder listing", t0 + ms(7100)), TitleCue::Nothing);
+        // Claude Code ending while working: no Waiting from a later title.
+        a.title("\u{25d0} x", t0 + ms(8000));
+        a.program(true, t0);
+        a.program(false, t0 + ms(9000));
+        assert_eq!(a.title("\u{2733} x", t0 + ms(9100)), TitleCue::Nothing);
+        // Ordinary titles aren't Claude's.
+        assert_eq!(claude_state("C:\\Users> dir"), None);
+        assert_eq!(claude_state("vim notes.txt"), None);
+        assert_eq!(claude_state("\u{2733}"), None);
+        assert_eq!(claude_state("\u{2733} Claude Code"), Some(false));
+        assert_eq!(claude_state("\u{2810} Claude Code"), Some(true));
     }
 
     #[test]
