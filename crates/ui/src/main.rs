@@ -80,6 +80,9 @@ fn main() -> iced::Result {
             Err(e) => eprintln!("could not move the compare options to config.toml: {e}"),
         }
     }
+    // A network folder that answers slowly can still stall the UI thread:
+    // no "(Not Responding)" ghost window, whose title can stick on the taskbar.
+    rc_platform::disable_ghosting();
     // The renderer is picked when iced starts: set it before that, and
     // before other threads run. GPU (wgpu) unless config.toml asks for
     // software rendering (a missing or broken file means GPU); a user-set ICED_BACKEND wins.

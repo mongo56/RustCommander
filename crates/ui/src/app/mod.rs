@@ -3509,11 +3509,11 @@ impl App {
     }
 
     /// Re-reads the visible tab on both sides after something changed.
-    /// Servers are listed in the background (`deferred`).
+    /// Servers and network folders are listed in the background (`deferred`).
     fn reload_panels(&mut self) {
         for side in 0..2 {
             let path = self.panel(side).path.clone();
-            if remote::is_remote(&path) {
+            if remote::is_remote(&path) || rc_platform::is_network_path(&path) {
                 if self.panel(side).results().is_none() && (side == 0 || self.panel(0).path != path) {
                     let task = self.list_in_background(path);
                     self.deferred.push(task);
@@ -3541,6 +3541,29 @@ impl App {
                     self.deferred.push(task);
                 }
                 None => self.error(error),
+            }
+            return;
+        }
+        // A network folder: a vanished one walks up on a worker (as a
+        // restored tab does); an unreachable server just says so.
+        if rc_platform::is_network_path(&path) {
+            let gone = ["(os error 2)", "(os error 3)"].iter().any(|code| error.contains(code));
+            if gone && self.restoring.insert(path.clone()) {
+                let task = Task::perform(
+                    async move {
+                        let (tx, rx) = iced::futures::channel::oneshot::channel();
+                        let dir = path.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(read_restored(&dir));
+                        });
+                        let result = rx.await.unwrap_or_else(|_| Err("listing thread failed".into()));
+                        (path, result)
+                    },
+                    |(path, result)| Message::Restored(path, result),
+                );
+                self.deferred.push(task);
+            } else if !gone {
+                self.error(error);
             }
             return;
         }
@@ -3807,6 +3830,8 @@ impl App {
             }
         }
         if result.is_ok() {
+            let space = self.net_space_if_stale(&path);
+            self.deferred.push(space);
             self.focus_new_item(&path);
             let wanted: Vec<String> = self
                 .focus_after_listing
@@ -3894,6 +3919,8 @@ impl App {
                     tab.path = found.clone();
                     tab.apply_listing(entries.clone());
                 }
+                let space = self.net_space_if_stale(&found);
+                self.deferred.push(space);
             }
             Err(e) => self.error(format!("{}: {e}", path.display())),
         }
@@ -4137,6 +4164,11 @@ impl App {
         if let Some(handle) = self.icons.borrow().get(&key) {
             return handle.clone();
         }
+        // A network drive's icon may ask its server: only the worker reads
+        // it (`read_drive_icons`), never the drawing code.
+        if key.starts_with("drive:") && rc_platform::is_network_path(path) {
+            return None;
+        }
         // A failed read isn't final (the shell can fail while busy, e.g. at
         // startup): retry it on a later render, but not on every one.
         let tries = match self.icon_failed.borrow().get(&key) {
@@ -4177,6 +4209,11 @@ impl App {
             return None;
         }
         let root = path.ancestors().last()?.to_path_buf();
+        // A network share or drive: only what `remote_space` fetched (asking
+        // the server here would stall drawing while it answers).
+        if rc_platform::is_network_path(&root) {
+            return self.disk.borrow().get(&root).and_then(|(_, space)| *space);
+        }
         if let Some((at, space)) = self.disk.borrow().get(&root) {
             if at.elapsed() < Duration::from_secs(5) {
                 return *space;
@@ -4186,11 +4223,49 @@ impl App {
         self.disk.borrow_mut().insert(root, (Instant::now(), space));
         space
     }
+
+    /// `remote_space` for a network folder whose free space is older than a
+    /// few seconds (asked after background listings, which can come often).
+    fn net_space_if_stale(&self, path: &Path) -> Task<Message> {
+        let Some(root) = net_space_root(path) else { return Task::none() };
+        let mut disk = self.disk.borrow_mut();
+        match disk.get_mut(&root) {
+            Some((at, _)) if at.elapsed() < Duration::from_secs(5) => return Task::none(),
+            // Not again until this read is done or 5 s have passed.
+            Some((at, _)) => *at = Instant::now(),
+            None => {
+                disk.insert(root, (Instant::now(), None));
+            }
+        }
+        remote_space(path)
+    }
 }
 
-/// Reads the free space of the server holding `path` on a worker thread
-/// (`Message::RemoteSpace`); nothing to do for a local path.
+/// The volume root of a folder on a network share or mapped network drive.
+fn net_space_root(path: &Path) -> Option<PathBuf> {
+    if vfs::is_net_listing(path) || !rc_platform::is_network_path(path) {
+        return None;
+    }
+    path.ancestors().last().map(Path::to_path_buf)
+}
+
+/// Reads the free space of the server holding `path` (a remote server or a
+/// network share) on a worker thread (`Message::RemoteSpace`); nothing to do
+/// for a local path.
 fn remote_space(path: &Path) -> Task<Message> {
+    if let Some(root) = net_space_root(path) {
+        return Task::perform(
+            async move {
+                let (tx, rx) = iced::futures::channel::oneshot::channel();
+                let dir = root.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(rc_platform::disk_space(&dir));
+                });
+                (root, rx.await.ok().flatten())
+            },
+            |(root, space)| Message::RemoteSpace(root, space),
+        );
+    }
     let Some((key, _)) = remote::split(path) else { return Task::none() };
     let path = path.to_path_buf();
     Task::perform(

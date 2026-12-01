@@ -265,6 +265,43 @@ pub fn is_executable(path: &Path) -> bool {
     }
 }
 
+/// Stops Windows from replacing the window with a "(Not Responding)" ghost
+/// when the UI thread is busy for a few seconds. The ghost's title can stay
+/// on the taskbar button after the program has recovered.
+pub fn disable_ghosting() {
+    #[cfg(windows)]
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::DisableProcessWindowsGhosting();
+    }
+}
+
+/// True for a path on another computer: a UNC path (`\\server\share\..`) or
+/// one on a mapped network drive. Doesn't contact the server, so the UI
+/// thread may ask; anything that touches such a path may block for long.
+pub fn is_network_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
+    match prefix.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => is_remote_drive(letter),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn is_remote_drive(letter: u8) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_REMOTE: u32 = 4;
+    let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_REMOTE }
+}
+
+#[cfg(not(windows))]
+fn is_remote_drive(_letter: u8) -> bool {
+    false
+}
+
 /// (free, total) bytes on the volume containing `path`.
 pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     #[cfg(windows)]
@@ -342,7 +379,9 @@ pub fn file_icon(path: &Path, is_dir: bool) -> Option<Icon> {
                 .extension()
                 .map(|e| e.to_string_lossy().to_ascii_lowercase())
                 .unwrap_or_default();
-            has_own_icon(&ext)
+            // Reading a program's own icon opens the file: over the network
+            // that can take seconds, and icons are read while drawing.
+            has_own_icon(&ext) && !is_network_path(path)
         };
         win::file_icon(path, is_dir, !per_file)
     }
@@ -613,6 +652,17 @@ pub fn restore_placement(window: isize, placement: &Placement) {
 #[cfg(test)]
 mod tests {
     use super::is_run_with_powershell;
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_paths_are_network_paths() {
+        use super::is_network_path;
+        use std::path::Path;
+        assert!(is_network_path(Path::new(r"\\server\share\folder")));
+        assert!(is_network_path(Path::new(r"\\?\UNC\server\share")));
+        assert!(!is_network_path(Path::new(r"relative\folder")));
+        assert!(!is_network_path(Path::new("net:")));
+    }
 
     #[test]
     fn run_with_powershell_is_recognised() {
