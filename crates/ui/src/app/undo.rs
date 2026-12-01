@@ -53,7 +53,7 @@ impl App {
 
     pub(super) fn undo_done(&mut self, result: Result<Undone, String>) {
         self.undo_running = false;
-        self.disk.borrow_mut().clear();
+        self.read_space_again();
         self.reload_panels();
         match result {
             Ok(done) => {
@@ -62,7 +62,7 @@ impl App {
                     for side in 0..2 {
                         if let (Some(parent), Some(name)) = (parent, &name) {
                             if self.panel(side).path.as_path() == parent {
-                                self.panel_mut(side).focus(name);
+                                self.focus_after_reload(side, name);
                             }
                         }
                     }
