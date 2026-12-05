@@ -921,9 +921,11 @@ impl App {
                 _ => None,
             }));
         }
-        // Mouse moves re-render the window, so only listen while a drag may
-        // be starting or in progress, or the viewer shows a document (mouse
-        // selection).
+        // Every message makes iced rebuild `view()`, re-layout the whole UI and
+        // redraw all windows (iced_winit `run_instance`: `update`, then
+        // `build_user_interfaces`, then `request_redraw`), so a message per mouse
+        // move is costly. Only listen while a drag may be starting or in
+        // progress, or the viewer/tree shows a document (mouse selection).
         if self.drag.is_some()
             || self.sweep.is_some()
             || self.split_drag
