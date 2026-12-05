@@ -735,7 +735,7 @@ impl App {
         // files); elsewhere on the row it starts a selecting sweep.
         let name = Row::new().push(icon);
         let name = match renaming {
-            Some(r) => name.push(SelectRange::new(
+            Some(r) => name.push(
                 text_input("", &r.text)
                     .id(rename_input_id())
                     .on_input(Message::RenameInput)
@@ -744,10 +744,7 @@ impl App {
                     .padding([1, 4])
                     .width(Length::Fill)
                     .style(theme::input),
-                rename_input_id(),
-                r.select,
-                r.selection(),
-            )),
+            ),
             None if entry.comment.is_some() => {
                 // A share's remark: dimmed, after the name (which keeps the room it needs, up to a half).
                 let remark = entry.comment.as_deref().unwrap_or_default();

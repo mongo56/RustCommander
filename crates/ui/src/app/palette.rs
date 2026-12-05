@@ -551,11 +551,9 @@ impl App {
                 Line::Heading(g, count, open) => {
                     indent = open;
                     let content = row![
-                        // Advanced shaping: the default font has no triangles, a fallback font does.
                         text(if open { "\u{25be}" } else { "\u{25b8}" })
                             .size(12)
-                            .color(colors.muted)
-                            .shaping(iced::widget::text::Shaping::Advanced),
+                            .color(colors.muted),
                         text(g.name()).size(13).width(Length::Fill),
                         text(format!("{count}")).size(11).color(colors.muted),
                     ]

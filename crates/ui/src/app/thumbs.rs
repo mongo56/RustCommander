@@ -337,20 +337,15 @@ impl App {
         };
         let renaming = self.rename.as_ref().filter(|r| r.side == side && r.src == entry.path);
         let label: Element<'_, Message> = match renaming {
-            Some(r) => SelectRange::new(
-                text_input("", &r.text)
-                    .id(rename_input_id())
-                    .on_input(Message::RenameInput)
-                    .on_submit(Message::RenameSubmit)
-                    .size(12)
-                    .padding([0, 2])
-                    .width(Length::Fill)
-                    .style(theme::input),
-                rename_input_id(),
-                r.select,
-                r.selection(),
-            )
-            .into(),
+            Some(r) => text_input("", &r.text)
+                .id(rename_input_id())
+                .on_input(Message::RenameInput)
+                .on_submit(Message::RenameSubmit)
+                .size(12)
+                .padding([0, 2])
+                .width(Length::Fill)
+                .style(theme::input)
+                .into(),
             None => {
                 let chars = ((tile_w - GAP - 2.0 * PAD) / 6.5).max(3.0) as usize;
                 iced::widget::text(view::elide_end(&entry.name, chars))

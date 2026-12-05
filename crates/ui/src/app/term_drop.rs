@@ -349,7 +349,7 @@ impl App {
         };
         let heading = t.osc_title.clone().unwrap_or_else(|| term_label(&t.dir, t.program.as_deref(), 60));
         let mut card = Column::new().spacing(3).push(
-            text(heading).size(13).font(Font { weight: Weight::Bold, ..Font::DEFAULT }).shaping(Shaping::Advanced),
+            text(heading).size(13).font(Font { weight: Weight::Bold, ..Font::DEFAULT }),
         );
         if let Some(a) = t.attention {
             card = card.push(cue_line(t, a));
@@ -400,7 +400,7 @@ impl App {
                 .spacing(6)
                 .align_y(iced::Alignment::Center)
                 .push(text(format!("{}", i + 1)).size(11).color(c.muted))
-                .push(text(tab_label(t)).size(12).wrapping(Wrapping::None).shaping(Shaping::Advanced));
+                .push(text(tab_label(t)).size(12).wrapping(Wrapping::None));
             // A cue: a dot, in green (finished) or amber (waiting).
             if let Some(a) = self.tab_cue(tab) {
                 let color = match a {

@@ -14,7 +14,7 @@ mod press_probe;
 mod ring;
 mod scrollbar;
 mod hotlist;
-mod select_range;
+mod name_part;
 mod session;
 mod sites;
 mod startup;

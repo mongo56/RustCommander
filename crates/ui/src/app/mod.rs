@@ -40,7 +40,7 @@ mod viewer;
 
 use self::screen::{NoteState, Screen, ScreenSlot};
 use crate::keymap;
-use crate::select_range::{self, Part, SelectRange};
+use crate::name_part::Part;
 use crate::scrollbar;
 use crate::session::{self, Session, SideState, TabState};
 use crate::theme;
@@ -422,16 +422,16 @@ struct InlineRename {
     src: PathBuf,
     text: String,
     is_dir: bool,
-    /// The selected part of the name and its `select_range` request id.
+    /// The selected part of the name.
     part: Part,
-    select: u64,
 }
 
 impl InlineRename {
-    /// Selects `part` of the current text (applied by `SelectRange`).
-    fn select(&mut self, part: Part) {
+    /// Selects `part` of the current text.
+    fn select(&mut self, part: Part) -> Task<Message> {
         self.part = part;
-        self.select = select_range::next_generation();
+        let (start, end) = self.selection();
+        iced::widget::operation::select_range(rename_input_id(), start, end)
     }
 
     /// The grapheme range to select.
@@ -1901,7 +1901,7 @@ impl App {
                 self.rename = None;
             } else if self.keymap.command(&key, mods) == Some(Command::Rename) {
                 // F2 / Shift+F6 again: stem → extension → whole name.
-                rename.select(rename.part.next(&rename.text, rename.is_dir));
+                return rename.select(rename.part.next(&rename.text, rename.is_dir));
             }
             return Task::none();
         }
@@ -2571,13 +2571,12 @@ impl App {
             text: entry.file_name().to_owned(),
             is_dir,
             part: Part::initial(is_dir),
-            select: 0,
         };
-        rename.select(Part::initial(is_dir));
+        let select = rename.select(Part::initial(is_dir));
         self.path_edit = None;
         self.rename = Some(rename);
-        // `SelectRange` selects the stem once the input has focus.
-        iced::widget::operation::focus(rename_input_id())
+        // Focus the input, then select the stem.
+        iced::widget::operation::focus(rename_input_id()).chain(select)
     }
 
     fn commit_rename(&mut self) {
