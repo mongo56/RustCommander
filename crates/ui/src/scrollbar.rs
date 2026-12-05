@@ -10,8 +10,8 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{tree, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
 use iced::widget::scrollable::{self, Direction, Scrollable};
-use iced::widget::{container, row, stack, Space};
-use iced::{event, mouse, Background, Border, Color, Element, Event, Length, Rectangle, Size, Theme};
+use iced::widget::{container, row, stack};
+use iced::{mouse, Background, Border, Color, Element, Event, Length, Rectangle, Size, Theme};
 
 /// Width of the bar (its hit area).
 pub const WIDTH: f32 = 8.0;
@@ -77,13 +77,16 @@ pub fn attach<'a, Message: 'a>(
         return content.into();
     }
     let bar = Scrollbar { offset, visible, total, on_scroll: Box::new(on_scroll) };
-    stack![content.into(), row![Space::with_width(Length::Fill), Element::new(bar)]].into()
+    stack![content.into(), row![theme::hspace(Length::Fill), Element::new(bar)]].into()
 }
 
 #[derive(Debug, Default)]
 struct State {
     /// While dragging the thumb: where on it the press was.
     grab: Option<f32>,
+    /// Whether the cursor was over the bar when `draw` last needed to know
+    /// (hover lights up the thumb; a change requests a redraw).
+    hovered: bool,
 }
 
 impl<Message, Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for Scrollbar<'_, Message> {
@@ -99,51 +102,59 @@ impl<Message, Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for
         Size::new(Length::Fixed(WIDTH), Length::Fill)
     }
 
-    fn layout(&self, _tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
         layout::atomic(limits, WIDTH, Length::Fill)
     }
 
-    fn on_event(
+    fn update(
         &mut self,
         tree: &mut Tree,
-        event: Event,
+        event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _renderer: &Renderer,
         _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
-    ) -> event::Status {
+    ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        // The thumb is drawn lighter or stronger with the hover: repaint when it flips.
+        let hovered = cursor.is_over(bounds);
+        if state.hovered != hovered {
+            state.hovered = hovered;
+            shell.request_redraw();
+        }
         let Some((pos, _)) = thumb(self.offset, self.visible, self.total, bounds.height) else {
             state.grab = None;
-            return event::Status::Ignored;
+            return;
         };
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let Some(at) = cursor.position_in(bounds) else { return event::Status::Ignored };
+                let Some(at) = cursor.position_in(bounds) else { return };
                 let paged = page_towards(at.y, self.offset, self.visible, self.total, bounds.height);
                 if paged == self.offset {
                     state.grab = Some(at.y - pos);
+                    shell.request_redraw();
                 } else {
                     shell.publish((self.on_scroll)(paged));
                 }
-                event::Status::Captured
+                shell.capture_event();
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                let Some(grab) = state.grab else { return event::Status::Ignored };
+                let Some(grab) = state.grab else { return };
                 let at = offset_at(position.y - bounds.y - grab, self.visible, self.total, bounds.height);
                 if at != self.offset {
                     shell.publish((self.on_scroll)(at));
                 }
-                event::Status::Captured
+                shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.grab.is_some() => {
                 state.grab = None;
-                event::Status::Captured
+                shell.request_redraw();
+                shell.capture_event();
             }
-            _ => event::Status::Ignored,
+            _ => {}
         }
     }
 
@@ -208,17 +219,17 @@ pub fn bar() -> scrollable::Scrollbar {
 }
 
 /// `scrollable` style matching [`Scrollbar`].
-pub fn style(_theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+pub fn style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let (vertical, horizontal) = match status {
-        scrollable::Status::Active => (false, false),
-        scrollable::Status::Hovered { is_vertical_scrollbar_hovered: v, is_horizontal_scrollbar_hovered: h } => (v, h),
-        scrollable::Status::Dragged { is_vertical_scrollbar_dragged: v, is_horizontal_scrollbar_dragged: h } => (v, h),
+        scrollable::Status::Active { .. } => (false, false),
+        scrollable::Status::Hovered { is_vertical_scrollbar_hovered: v, is_horizontal_scrollbar_hovered: h, .. } => (v, h),
+        scrollable::Status::Dragged { is_vertical_scrollbar_dragged: v, is_horizontal_scrollbar_dragged: h, .. } => (v, h),
     };
     let rail = |active: bool| scrollable::Rail {
         background: None,
         border: Border::default(),
         scroller: scrollable::Scroller {
-            color: thumb_color(active),
+            background: Background::Color(thumb_color(active)),
             border: Border { radius: (THUMB / 2.0).into(), ..Border::default() },
         },
     };
@@ -227,6 +238,7 @@ pub fn style(_theme: &Theme, status: scrollable::Status) -> scrollable::Style {
         vertical_rail: rail(vertical),
         horizontal_rail: rail(horizontal),
         gap: None,
+        auto_scroll: scrollable::default(theme, status).auto_scroll,
     }
 }
 

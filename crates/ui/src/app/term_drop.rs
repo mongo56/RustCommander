@@ -15,6 +15,7 @@
 
 use super::*;
 use crate::press_probe::PressProbe;
+use crate::theme::{sized_space, vspace};
 use iced::widget::{column, opaque, stack, Column};
 use iced::Padding;
 
@@ -298,8 +299,8 @@ impl App {
         let line = if self.drop_keys_term().is_some() { c.accent } else { c.border };
         let edge = mouse_area(
             column![
-                Space::new(Length::Fill, Length::Fixed(EDGE_H - 2.0)),
-                container(Space::new(Length::Fill, Length::Fixed(2.0))).width(Length::Fill).style(filled(line)),
+                sized_space(Length::Fill, Length::Fixed(EDGE_H - 2.0)),
+                container(sized_space(Length::Fill, Length::Fixed(2.0))).width(Length::Fill).style(filled(line)),
             ]
             .width(Length::Fill)
             .height(Length::Fixed(EDGE_H)),
@@ -316,7 +317,7 @@ impl App {
         if self.config.terminal_dropdown_push {
             column![drop, files].into()
         } else {
-            stack![files, column![drop, Space::new(Length::Fill, Length::Fill)]].into()
+            stack![files, column![drop, sized_space(Length::Fill, Length::Fill)]].into()
         }
     }
 
@@ -360,7 +361,7 @@ impl App {
         let others: Vec<&TermSession> =
             tab.ids().into_iter().filter(|&id| id != t.id).filter_map(|id| self.term(id)).collect();
         if !others.is_empty() {
-            card = card.push(Space::with_height(2)).push(text(format!("Split with {}:", others.len())).size(12).color(c.muted));
+            card = card.push(vspace(2)).push(text(format!("Split with {}:", others.len())).size(12).color(c.muted));
             for o in others {
                 let mut line = Row::new()
                     .spacing(6)

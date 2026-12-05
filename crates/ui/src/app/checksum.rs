@@ -5,8 +5,9 @@
 //! shows OK / MISMATCH / missing per file. The core is `rc_core::checksum`.
 
 use super::*;
+use crate::theme::{hspace};
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, progress_bar, row, scrollable, text, Space};
+use iced::widget::{column, container, progress_bar, row, scrollable, text};
 use iced::{Element, Length};
 use rc_core::checksum as sum;
 
@@ -355,7 +356,7 @@ impl App {
                     if d.verify { "Verifying checksums".into() } else { "Calculating SHA-256".into() },
                     column![
                         text(format!("File {} of {}: {name}", file + 1, d.count)).size(13).wrapping(Wrapping::None),
-                        progress_bar(0.0..=1.0, fraction).height(Length::Fixed(6.0)).style(theme::progress),
+                        progress_bar(0.0..=1.0, fraction).girth(Length::Fixed(6.0)).style(theme::progress),
                         text(format!("{} of {}", rc_core::format::size(*bytes), rc_core::format::size(*total)))
                             .size(12)
                             .color(c.muted),
@@ -408,7 +409,7 @@ impl App {
         let buttons = d.buttons();
         let focus = d.focus.unwrap_or(buttons.len() - 1);
         let last = buttons.len() - 1;
-        let mut bar = row![Space::with_width(Length::Fill)].spacing(8);
+        let mut bar = row![hspace(Length::Fill)].spacing(8);
         for (i, (label, _)) in buttons.into_iter().enumerate() {
             bar = bar.push(view::dialog_button(label, Message::Checksum(ChecksumMsg::Button(i)), i == last, i == focus));
         }

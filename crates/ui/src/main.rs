@@ -103,14 +103,25 @@ fn main() -> iced::Result {
     let size = session.as_ref().map_or(iced::Size::new(1280.0, 800.0), |s| {
         iced::Size::new(s.width.max(400.0), s.height.max(300.0))
     });
-    iced::application("RustCommander", app::App::update, app::App::view)
+    let hidden = app::hidden_until_placed(&session);
+    let session = std::cell::Cell::new(session);
+    iced::application(
+        move || {
+            startup::mark("iced started (window + renderer)");
+            app::load_fonts();
+            app::App::new(session.take())
+        },
+        app::App::update,
+        app::App::view,
+    )
+        .title("RustCommander")
         .theme(app::App::theme)
         .subscription(app::App::subscription)
         .window(iced::window::Settings {
             size,
             min_size: Some(iced::Size::new(640.0, 400.0)),
             icon: icon::window_icon(),
-            visible: !app::hidden_until_placed(&session),
+            visible: !hidden,
             // Closing goes through the app so it can save the session.
             exit_on_close_request: false,
             ..Default::default()
@@ -119,9 +130,5 @@ fn main() -> iced::Result {
         // iced's default sans-serif is Fira Sans, which Windows lacks; cosmic-text
         // then fell back to Segoe UI word by word. Name it directly.
         .default_font(iced::Font::with_name("Segoe UI"))
-        .run_with(move || {
-            startup::mark("iced started (window + renderer)");
-            app::load_fonts();
-            app::App::new(session)
-        })
+        .run()
 }

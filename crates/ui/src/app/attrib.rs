@@ -6,7 +6,9 @@
 //! current values.
 
 use super::*;
-use iced::widget::{button, column, container, row, text, text_input, Space};
+use crate::theme::{hspace};
+use iced::widget::operation;
+use iced::widget::{button, column, container, row, text, text_input};
 use iced::{Alignment, Element, Length};
 use rc_core::attrib::{self as at, Tri};
 
@@ -97,8 +99,8 @@ pub(super) fn unfocus_boxes() -> Task<Message> {
 /// The task that puts the text focus where `c` is.
 fn focus_task(c: Control) -> Task<Message> {
     match c {
-        Control::Modified => Task::batch([text_input::focus(dialog_input_id()), text_input::select_all(dialog_input_id())]),
-        Control::Created => Task::batch([text_input::focus(dialog_comment_id()), text_input::select_all(dialog_comment_id())]),
+        Control::Modified => Task::batch([operation::focus(dialog_input_id()), operation::select_all(dialog_input_id())]),
+        Control::Created => Task::batch([operation::focus(dialog_comment_id()), operation::select_all(dialog_comment_id())]),
         _ => unfocus_boxes(),
     }
 }
@@ -283,7 +285,7 @@ impl App {
                 "",
             ));
         }
-        let field = |hint: &'static str, value: &'a str, id: iced::widget::text_input::Id, on_input: fn(String) -> AttribMsg| {
+        let field = |hint: &'static str, value: &'a str, id: iced::widget::Id, on_input: fn(String) -> AttribMsg| {
             text_input(hint, value)
                 .id(id)
                 .on_input(move |s| Message::Attrib(on_input(s)))
@@ -301,7 +303,7 @@ impl App {
             .push(
                 row![
                     text("Tab moves between the controls").size(11).color(c.muted),
-                    Space::with_width(Length::Fill),
+                    hspace(Length::Fill),
                     view::dialog_button("Cancel", Message::Attrib(AttribMsg::Cancel), false, d.focus == Control::Cancel),
                     view::dialog_button("OK", Message::Attrib(AttribMsg::Ok), true, d.focus == Control::Ok),
                 ]

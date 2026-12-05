@@ -10,10 +10,12 @@
 //! closes the connection of the panel's server.
 
 use super::*;
+use crate::theme::{hspace};
+use iced::widget::operation;
 use crate::sites::{self, Site};
 use crate::theme::filled;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, checkbox, column, container, mouse_area, row, text, text_input, Column, Row, Space};
+use iced::widget::{button, checkbox, column, container, mouse_area, row, text, text_input, Column, Row};
 use iced::{Alignment, Element, Length};
 use rc_core::remote::{self, Login, Protocol};
 use std::sync::Mutex;
@@ -36,8 +38,8 @@ fn remember_password(address: &str, password: Option<String>) {
     }
 }
 
-fn input_id(field: Field) -> text_input::Id {
-    text_input::Id::new(match field {
+fn input_id(field: Field) -> iced::widget::Id {
+    iced::widget::Id::new(match field {
         Field::Name => "connect-name",
         Field::Host => "connect-host",
         Field::Port => "connect-port",
@@ -48,8 +50,8 @@ fn input_id(field: Field) -> text_input::Id {
     })
 }
 
-fn password_id() -> text_input::Id {
-    text_input::Id::new("connect-ask")
+fn password_id() -> iced::widget::Id {
+    iced::widget::Id::new("connect-ask")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,7 +248,7 @@ impl App {
         if password.is_none() && (site.asks_password() || site.save_password) {
             c.mode = Mode::Password { site: c.selected, input: String::new() };
             c.note = site.save_password.then(|| ("No saved password found: type it".to_owned(), Tone::Info));
-            return text_input::focus(password_id());
+            return operation::focus(password_id());
         }
         let login = site.login(password);
         self.start_connect(site, login, typed)
@@ -304,7 +306,7 @@ impl App {
                 if login.password.is_none() && login.key_file.is_some() && e.contains("private key") {
                     c.mode = Mode::Password { site: c.selected, input: String::new() };
                     c.note = Some(("The key needs its passphrase".into(), Tone::Info));
-                    return text_input::focus(password_id());
+                    return operation::focus(password_id());
                 }
                 c.note = Some((e, Tone::Error));
                 Task::none()
@@ -330,7 +332,7 @@ impl App {
         let host = f.host.trim().to_owned();
         if host.is_empty() {
             c.note = Some(("Enter the server's host name or address".into(), Tone::Error));
-            return text_input::focus(input_id(Field::Host));
+            return operation::focus(input_id(Field::Host));
         }
         let port = match f.port.trim() {
             "" => f.protocol.default_port(),
@@ -338,7 +340,7 @@ impl App {
                 Ok(p) if p > 0 => p,
                 _ => {
                     c.note = Some(("The port is a number from 1 to 65535".into(), Tone::Error));
-                    return text_input::focus(input_id(Field::Port));
+                    return operation::focus(input_id(Field::Port));
                 }
             },
         };
@@ -439,7 +441,7 @@ impl App {
                 c.mode = Mode::Edit(c.new_form(index));
                 c.note = None;
                 c.deleting = None;
-                return Task::batch([text_input::focus(input_id(Field::Name)), text_input::select_all(input_id(Field::Name))]);
+                return Task::batch([operation::focus(input_id(Field::Name)), operation::select_all(input_id(Field::Name))]);
             }
             ConnectMsg::Delete => {
                 if matches!(c.mode, Mode::List) {
@@ -541,8 +543,8 @@ impl App {
             },
             Mode::Edit(f) => match named {
                 Some(Named::Escape) => return self.connect_update(ConnectMsg::Back),
-                Some(Named::Tab) if mods.shift() => return iced::widget::focus_previous(),
-                Some(Named::Tab) => return iced::widget::focus_next(),
+                Some(Named::Tab) if mods.shift() => return operation::focus_previous(),
+                Some(Named::Tab) => return operation::focus_next(),
                 Some(Named::Enter) if !captured => return self.save_form(),
                 _ if mods.control() && matches!(key, keyboard::Key::Character(s) if s.eq_ignore_ascii_case("p")) => {
                     let i = Protocol::ALL.iter().position(|p| *p == f.protocol).unwrap_or(0);
@@ -588,7 +590,7 @@ impl App {
         let header = container(
             row![
                 text("Connect to server").size(16),
-                Space::with_width(Length::Fill),
+                hspace(Length::Fill),
                 text(format!("in the {} panel", if c.side == 0 { "left" } else { "right" })).size(12).color(colors.muted),
             ]
             .align_y(Alignment::Center),
@@ -762,7 +764,7 @@ impl App {
         let footer = container(
             row![
                 container(left).width(Length::Fill).clip(true),
-                Space::with_width(Length::Fixed(8.0)),
+                hspace(8.0),
                 buttons
             ]
             .align_y(Alignment::Center),
@@ -812,7 +814,7 @@ impl App {
             line("Password", input(Field::Password, password_hint, &f.password).secure(true).into()),
             line(
                 "",
-                checkbox("Save the password in the Windows Credential Manager (else it's asked when connecting)", f.save_password)
+                checkbox(f.save_password).label("Save the password in the Windows Credential Manager (else it's asked when connecting)")
                     .on_toggle(move |on| msg(ConnectMsg::SavePassword(on)))
                     .size(14)
                     .text_size(13)

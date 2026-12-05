@@ -3,6 +3,7 @@
 //! history list (Alt+Down, `cm_DirectoryHistory`). Drawn in `view.rs`.
 
 use super::*;
+use iced::widget::operation;
 use crate::hotlist::{self, HotItem};
 
 /// Hotlist popup state.
@@ -17,8 +18,8 @@ pub(super) struct HotlistMenu {
     pub renaming: bool,
 }
 
-pub(super) fn popup_list_id() -> iced::widget::scrollable::Id {
-    iced::widget::scrollable::Id::new("popup-list")
+pub(super) fn popup_list_id() -> iced::widget::Id {
+    iced::widget::Id::new("popup-list")
 }
 
 impl App {
@@ -36,7 +37,7 @@ impl App {
             _ => return Task::none(),
         };
         let y = if rows > 1 { (selected as f32 / (rows - 1) as f32).min(1.0) } else { 0.0 };
-        iced::widget::scrollable::snap_to(popup_list_id(), iced::widget::scrollable::RelativeOffset { x: 0.0, y })
+        operation::snap_to(popup_list_id(), iced::widget::scrollable::RelativeOffset { x: 0.0, y })
     }
 
     /// Keys of `hotlist_key`, for the F1 help. Keep in sync.

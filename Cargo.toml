@@ -14,7 +14,7 @@ rc-platform = { path = "crates/platform" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # web-colors: blend in sRGB space like browsers (and iced's tiny-skia renderer).
 # The default linear-space blending makes dark-on-light text thin and washed out.
-iced = { version = "0.13.1", features = ["lazy", "image", "advanced", "web-colors"] }
+iced = { version = "0.14", features = ["lazy", "image", "advanced", "web-colors"] }
 open = "5"
 trash = "5"
 

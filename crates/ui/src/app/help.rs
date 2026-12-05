@@ -5,10 +5,12 @@
 //! filter, then closes.
 
 use super::*;
+use crate::theme::{hspace};
+use iced::widget::operation;
 use crate::theme::filled;
 use iced::widget::scrollable::{AbsoluteOffset, RelativeOffset};
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, mouse_area, responsive, row, scrollable, text, Column, Row, Space};
+use iced::widget::{column, container, mouse_area, responsive, row, text, Column, Row};
 use iced::{Alignment, Element, Length};
 
 const LINE: f32 = 40.0;
@@ -40,8 +42,8 @@ fn hover_row<'a>(content: Element<'a, Message>, i: usize, hovered: bool, colors:
     .into()
 }
 
-fn list_id()-> scrollable::Id {
-    scrollable::Id::new("help-list")
+fn list_id()-> iced::widget::Id {
+    iced::widget::Id::new("help-list")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,7 +158,7 @@ impl App {
             hovered: None,
             sections: sections(&self.keymap, &palette::user_items(&self.user_cmds, &self.user_keys)),
         }));
-        scrollable::snap_to(list_id(), RelativeOffset::START)
+        operation::snap_to(list_id(), RelativeOffset::START)
     }
 
     pub(super) fn help_key(
@@ -175,8 +177,8 @@ impl App {
         };
         // Rows shift when the filter or scroll position changes.
         h.hovered = None;
-        let scroll = |y: f32| scrollable::scroll_by(list_id(), AbsoluteOffset { x: 0.0, y });
-        let top = || scrollable::snap_to(list_id(), RelativeOffset::START);
+        let scroll = |y: f32| operation::scroll_by(list_id(), AbsoluteOffset { x: 0.0, y });
+        let top = || operation::snap_to(list_id(), RelativeOffset::START);
         match named {
             Some(Named::Escape) if !h.query.is_empty() => {
                 h.query.clear();
@@ -193,7 +195,7 @@ impl App {
             Some(Named::PageDown) => return scroll(page),
             Some(Named::PageUp) => return scroll(-page),
             Some(Named::Home) => return top(),
-            Some(Named::End) => return scrollable::snap_to(list_id(), RelativeOffset::END),
+            Some(Named::End) => return operation::snap_to(list_id(), RelativeOffset::END),
             _ => {
                 let plain = !mods.control() && !mods.alt() && !mods.logo();
                 let typed =
@@ -237,7 +239,7 @@ impl App {
             row![
                 text("Help: keys and features").size(theme::SIZE_TITLE).wrapping(Wrapping::None),
                 search,
-                Space::with_width(Length::Fill),
+                hspace(Length::Fill),
                 text(format!("{count} shown")).size(theme::SIZE_SMALL).color(colors.muted).wrapping(Wrapping::None),
             ]
             .spacing(theme::SPACING_LOOSE)
@@ -271,7 +273,7 @@ impl App {
                             let chips = item.keys.split(", ").map(|k| key_chip(k, colors));
                             container(
                                 Row::with_children(chips)
-                                    .spacing(theme::SPACING_TIGHT * 2)
+                                    .spacing(theme::SPACING_TIGHT * 2.0)
                                     .align_y(Alignment::Center)
                                     .wrap(),
                             )

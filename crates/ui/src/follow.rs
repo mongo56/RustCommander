@@ -1,13 +1,14 @@
 //! `Follow`: draws its content next to the mouse cursor, reading the cursor
-//! iced passes to `draw`. Every mouse move redraws the window anyway, so the
-//! content tracks the mouse in the same frame, without waiting for a
+//! iced passes to `draw`. It asks for a redraw on every mouse move (iced 0.14
+//! only redraws on request or after a message), so the content tracks the
+//! mouse in the same frame, without waiting for a
 //! `MouseMoved` message to go through `update` and a rebuilt `view` (which
 //! lands a frame or more later). Used for the drag bubble.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Tree, Widget};
-use iced::advanced::{mouse, renderer};
-use iced::{Element, Length, Point, Rectangle, Size, Vector};
+use iced::advanced::{mouse, renderer, Clipboard, Shell};
+use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 
 pub struct Follow<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
@@ -47,11 +48,28 @@ where
         Size::new(Length::Fill, Length::Fill)
     }
 
-    fn layout(&self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
         let max = limits.max();
         // Content laid out at our origin; `draw` moves it to the cursor.
-        let child = self.content.as_widget().layout(&mut tree.children[0], renderer, &layout::Limits::new(Size::ZERO, max));
+        let child = self.content.as_widget_mut().layout(&mut tree.children[0], renderer, &layout::Limits::new(Size::ZERO, max));
         layout::Node::with_children(max, vec![child])
+    }
+
+    fn update(
+        &mut self,
+        _tree: &mut Tree,
+        event: &Event,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        // `draw` places the content at the cursor: repaint when it moves.
+        if let Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) = event {
+            shell.request_redraw();
+        }
     }
 
     fn draw(

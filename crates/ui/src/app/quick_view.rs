@@ -9,10 +9,11 @@
 use super::markdown;
 use super::viewer::{self, Loaded, LINE_H};
 use super::*;
+use crate::theme::{hspace, sized_space};
 use crate::theme::filled;
 use iced::widget::scrollable::{self, Direction};
 use iced::widget::text::Wrapping;
-use iced::widget::{center, column, container, lazy, mouse_area, responsive, row, text, Column, Space};
+use iced::widget::{center, column, container, lazy, mouse_area, responsive, row, text, Column};
 use iced::{Alignment, ContentFit, Element, Length};
 use rc_core::viewer::{Document, Mode};
 
@@ -363,7 +364,7 @@ impl App {
             row![
                 text("Quick view").size(12).color(c.accent).wrapping(Wrapping::None),
                 text(name).size(13).wrapping(Wrapping::None),
-                Space::with_width(Length::Fill),
+                hspace(Length::Fill),
                 text(info).size(12).color(c.muted).wrapping(Wrapping::None),
             ]
             .spacing(12)
@@ -376,7 +377,7 @@ impl App {
 
         let muted = |s: String| -> Element<'a, Message> { center(text(s).size(13).color(c.muted)).into() };
         let body: Element<'a, Message> = match &q.content {
-            Preview::Blank => Space::new(Length::Fill, Length::Fill).into(),
+            Preview::Blank => sized_space(Length::Fill, Length::Fill).into(),
             Preview::Loading => muted("Loading…".into()),
             Preview::Note(note) => muted(note.clone()),
             Preview::Failed(e) => center(text(format!("Can't preview: {e}")).size(13).color(c.error)).into(),
@@ -417,7 +418,7 @@ impl App {
                     mouse::ScrollDelta::Pixels { y, .. } => y / LINE_H / 3.0,
                 }))
             });
-        let strip = container(Space::new(Length::Fill, Length::Fixed(2.0))).style(filled(c.header));
+        let strip = container(sized_space(Length::Fill, 2.0)).style(filled(c.header));
         column![strip, header, body].width(Length::Fill).height(Length::Fill).into()
     }
 }

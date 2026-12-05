@@ -6,11 +6,11 @@
 use super::md_text::MdText;
 use super::viewer::ViewerMsg;
 use super::Message;
-use crate::theme::{self, filled, Colors};
+use crate::theme::{self, filled, hspace, sized_space, vspace, Colors};
 use iced::alignment::Horizontal;
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::text::{LineHeight, Span, Wrapping};
-use iced::widget::{column, container, mouse_area, row, stack, text, Column, Row, Space};
+use iced::widget::{column, container, mouse_area, row, stack, text, Column, Row};
 use iced::{Border, Element, Font, Length, Padding};
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 use std::cell::Cell;
@@ -676,7 +676,7 @@ pub struct Located {
 
 /// Finds the current match's leaf (as drawn by the last `view`) in the
 /// scrollable `scroll`.
-pub(super) fn locate(scroll: iced::widget::scrollable::Id) -> iced::Task<Option<Located>> {
+pub(super) fn locate(scroll: iced::widget::Id) -> iced::Task<Option<Located>> {
     use iced::advanced::widget::{self, operation, Operation};
     use iced::{Rectangle, Vector};
 
@@ -688,25 +688,27 @@ pub(super) fn locate(scroll: iced::widget::scrollable::Id) -> iced::Task<Option<
     }
 
     impl Operation<Option<Located>> for Locate {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Option<Located>>)) {
+            // Nothing left to look for once the match's leaf is found.
+            if self.found.is_none() {
+                operate(self);
+            }
+        }
+
         fn scrollable(
             &mut self,
-            _state: &mut dyn operation::Scrollable,
             id: Option<&widget::Id>,
             bounds: Rectangle,
             content: Rectangle,
             translation: Vector,
+            _state: &mut dyn operation::Scrollable,
         ) {
             if id == Some(&self.scroll) {
                 self.frame = Some((bounds, content, translation));
             }
         }
 
-        fn container(
-            &mut self,
-            id: Option<&widget::Id>,
-            bounds: Rectangle,
-            operate_on_children: &mut dyn FnMut(&mut dyn Operation<Option<Located>>),
-        ) {
+        fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
             if self.found.is_some() {
                 return;
             }
@@ -716,9 +718,7 @@ pub(super) fn locate(scroll: iced::widget::scrollable::Id) -> iced::Task<Option<
                     self.found =
                         Some(Located { top, height: bounds.height, view: view.height, offset: t.y, content: content.height });
                 }
-                return;
             }
-            operate_on_children(self);
         }
 
         fn finish(&self) -> operation::Outcome<Option<Located>> {
@@ -726,7 +726,7 @@ pub(super) fn locate(scroll: iced::widget::scrollable::Id) -> iced::Task<Option<
         }
     }
 
-    widget::operate(Locate { scroll: scroll.into(), target: widget::Id::new(HIT_ID), frame: None, found: None })
+    widget::operate(Locate { scroll, target: widget::Id::new(HIT_ID), frame: None, found: None })
 }
 
 /// About how far (pixels) into its leaf the match `hit` is: its line in a
@@ -791,7 +791,7 @@ impl Tops {
 
 /// Finds the headings of `toc` (as drawn by the last `view`) in the
 /// scrollable `scroll`.
-pub(super) fn heading_tops(scroll: iced::widget::scrollable::Id, toc: &[TocEntry]) -> iced::Task<Option<Tops>> {
+pub(super) fn heading_tops(scroll: iced::widget::Id, toc: &[TocEntry]) -> iced::Task<Option<Tops>> {
     use iced::advanced::widget::{self, operation, Operation};
     use iced::Rectangle;
     use std::collections::HashMap;
@@ -805,30 +805,27 @@ pub(super) fn heading_tops(scroll: iced::widget::scrollable::Id, toc: &[TocEntry
     }
 
     impl Operation<Option<Tops>> for Measure {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Option<Tops>>)) {
+            operate(self);
+        }
+
         fn scrollable(
             &mut self,
-            _state: &mut dyn operation::Scrollable,
             id: Option<&widget::Id>,
             bounds: Rectangle,
             content: Rectangle,
             _translation: iced::Vector,
+            _state: &mut dyn operation::Scrollable,
         ) {
             if id == Some(&self.scroll) {
                 self.frame = Some((bounds, content));
             }
         }
 
-        fn container(
-            &mut self,
-            id: Option<&widget::Id>,
-            bounds: Rectangle,
-            operate_on_children: &mut dyn FnMut(&mut dyn Operation<Option<Tops>>),
-        ) {
+        fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
             if let (Some(k), Some((_, content))) = (id.and_then(|id| self.ids.get(id)), self.frame) {
                 self.tops[*k] = Some(bounds.y - content.y);
-                return;
             }
-            operate_on_children(self);
         }
 
         fn finish(&self) -> operation::Outcome<Option<Tops>> {
@@ -847,8 +844,8 @@ pub(super) fn heading_tops(scroll: iced::widget::scrollable::Id, toc: &[TocEntry
         }
     }
 
-    let ids = toc.iter().enumerate().map(|(k, e)| (widget::Id::new(heading_id(e.leaf)), k)).collect();
-    widget::operate(Measure { scroll: scroll.into(), ids, frame: None, tops: vec![None; toc.len()] })
+    let ids = toc.iter().enumerate().map(|(k, e)| (widget::Id::from(heading_id(e.leaf)), k)).collect();
+    widget::operate(Measure { scroll, ids, frame: None, tops: vec![None; toc.len()] })
 }
 
 /// How far (pixels) below the top of the view a heading jumped to from the
@@ -896,7 +893,7 @@ pub(super) fn toc_view(toc: &[TocEntry], current: Option<usize>, open: bool) -> 
         .gap(4)
         .into()
     };
-    let line = container(Space::with_width(1)).width(1).height(Length::Fill).style(filled(c.border));
+    let line = container(hspace(1)).width(1).height(Length::Fill).style(filled(c.border));
     if !open {
         let strip = container(toggle("»", "Contents (Ctrl+T)"))
             .padding([6, 0])
@@ -907,7 +904,7 @@ pub(super) fn toc_view(toc: &[TocEntry], current: Option<usize>, open: bool) -> 
     }
     let head = row![
         text("Contents").size(12).font(BODY).color(c.muted).wrapping(Wrapping::None),
-        Space::with_width(Length::Fill),
+        hspace(Length::Fill),
         toggle("«", "Hide the contents (Ctrl+T)"),
     ]
     .align_y(iced::Alignment::Center)
@@ -1093,7 +1090,7 @@ fn heading_size(level: u8) -> f32 {
 
 /// A thin horizontal line.
 fn hline<'a>(c: &Colors) -> Element<'a, Message> {
-    container(Space::with_height(1)).width(Length::Fill).height(1).style(filled(c.border)).into()
+    container(vspace(1)).width(Length::Fill).height(1).style(filled(c.border)).into()
 }
 
 /// The number of columns of a table.
@@ -1162,7 +1159,7 @@ impl Ctx<'_> {
             wrap = wrap.style(filled(self.c.cursor));
         }
         if self.marks.current.and_then(|k| self.marks.hits.get(k)).is_some_and(|h| h.leaf == leaf) {
-            wrap = wrap.id(container::Id::new(HIT_ID));
+            wrap = wrap.id(iced::widget::Id::new(HIT_ID));
         }
         mouse_area(wrap)
             .on_enter(Message::Viewer(ViewerMsg::MdEnter(leaf)))
@@ -1177,7 +1174,7 @@ impl Ctx<'_> {
             // A stack all the same: the widget tree keeps its shape when the
             // button shows, so the text keeps its state (a selection drag
             // going on through it).
-            return stack![content, Space::new(0, 0)].width(Length::Fill).into();
+            return stack![content, sized_space(0, 0)].width(Length::Fill).into();
         }
         let c = &self.c;
         let done = self.marks.copied == Some(a);
@@ -1187,7 +1184,7 @@ impl Ctx<'_> {
             text("Copied").size(12).font(BODY).color(c.accent).into()
         } else {
             let sheet = |fill: Option<iced::Color>, color: iced::Color| {
-                container(Space::new(Length::Fixed(8.0), Length::Fixed(9.0))).style(move |_| container::Style {
+                container(sized_space(Length::Fixed(8.0), Length::Fixed(9.0))).style(move |_| container::Style {
                     background: fill.map(Into::into),
                     border: Border { color, width: 1.5, radius: 1.5.into() },
                     ..container::Style::default()
@@ -1236,7 +1233,7 @@ impl Ctx<'_> {
                     if *level <= 2 { column![title, hline(c)].spacing(4).into() } else { title };
                 let wrap = container(self.leaf(i, inner, self.tinted(i, n == 0))).padding(Padding { top, ..Padding::ZERO });
                 // Found by `heading_tops` (the contents sidebar).
-                if *level <= TOC_LEVELS { wrap.id(container::Id::new(heading_id(i))).into() } else { wrap.into() }
+                if *level <= TOC_LEVELS { wrap.id(iced::widget::Id::from(heading_id(i))).into() } else { wrap.into() }
             }
             Block::Code(code) => {
                 let i = self.take();
@@ -1265,7 +1262,7 @@ impl Ctx<'_> {
                 // The bar is a layer, so it gets the quote's height.
                 let quote = stack![
                     container(content).padding(Padding { left: 18.0, ..Padding::ZERO }).width(Length::Fill),
-                    container(Space::with_width(4)).width(4).height(Length::Fill).style(filled(c.border)),
+                    container(hspace(4)).width(4).height(Length::Fill).style(filled(c.border)),
                 ]
                 .width(Length::Fill);
                 self.with_copy(first, last, quote.into())
@@ -1306,7 +1303,7 @@ impl Ctx<'_> {
         let c = &self.c;
         let n = table_columns(head, rows);
         if n == 0 {
-            return Space::with_height(0).into();
+            return vspace(0).into();
         }
         let widths: Vec<u16> = (0..n)
             .map(|k| {
@@ -1345,14 +1342,14 @@ impl Ctx<'_> {
                 let w = Length::FillPortion(widths[k]);
                 if k + 1 < n {
                     row![
-                        Space::with_width(Length::Fill),
-                        container(Space::with_width(1)).width(1).height(Length::Fill).style(filled(c.border))
+                        hspace(Length::Fill),
+                        container(hspace(1)).width(1).height(Length::Fill).style(filled(c.border))
                     ]
                     .width(w)
                     .height(Length::Fill)
                     .into()
                 } else {
-                    Space::with_width(w).into()
+                    hspace(w).into()
                 }
             }))
             .width(Length::Fill)

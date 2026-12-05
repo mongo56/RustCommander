@@ -8,7 +8,7 @@
 use super::*;
 use crate::theme::filled;
 use iced::widget::text::{Span, Wrapping};
-use iced::widget::{center, column, container, mouse_area, responsive, rich_text, row, text, Column, Space};
+use iced::widget::{center, column, container, mouse_area, responsive, rich_text, row, text, Column};
 use iced::{Alignment, Color, Element, Font, Length};
 use rc_core::diff::{self as fdiff, BinaryDiff, Reason, RowKind, TextDiff};
 use rc_core::viewer::{self, HEX_WIDTH};
@@ -504,7 +504,7 @@ fn cell<'a>(c: Cell, in_block: bool) -> Element<'a, Message> {
         (Some(t), _) => t,
         (None, _) => Color::TRANSPARENT,
     };
-    let marker = container(Space::new(3.0, LINE_H)).style(filled(if in_block { colors.accent } else { Color::TRANSPARENT }));
+    let marker = container(crate::theme::sized_space(3.0, LINE_H)).style(filled(if in_block { colors.accent } else { Color::TRANSPARENT }));
     container(row![marker, number, body].align_y(Alignment::Center))
         .padding([0, 6])
         .width(Length::FillPortion(1))

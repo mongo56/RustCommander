@@ -13,7 +13,7 @@ use iced::advanced::text::{self as core_text, Paragraph as _};
 use iced::advanced::widget::{tree, Tree, Widget};
 use iced::advanced::{renderer, Clipboard, Shell};
 use iced::alignment;
-use iced::event::{self, Event};
+use iced::event::Event;
 use iced::mouse;
 use iced::widget::text::{LineHeight, Shaping, Span, Wrapping};
 use iced::{Color, Element, Font, Length, Pixels, Point, Rectangle, Size, Theme, Vector};
@@ -118,8 +118,8 @@ impl MdText {
             size: Pixels(self.size),
             line_height: self.line_height,
             font: self.font,
-            horizontal_alignment: alignment::Horizontal::Left,
-            vertical_alignment: alignment::Vertical::Top,
+            align_x: core_text::Alignment::Left,
+            align_y: alignment::Vertical::Top,
             shaping: Shaping::Advanced,
             wrapping: self.wrapping,
         }
@@ -158,6 +158,8 @@ struct State {
     last: Option<usize>,
     /// A link span pressed, and where.
     link: Option<(usize, Point)>,
+    /// The link span under the pointer (drawn underlined).
+    hovered: Option<usize>,
 }
 
 impl Widget<Message, Theme, iced::Renderer> for MdText {
@@ -173,6 +175,7 @@ impl Widget<Message, Theme, iced::Renderer> for MdText {
             down: false,
             last: None,
             link: None,
+            hovered: None,
         })
     }
 
@@ -180,7 +183,7 @@ impl Widget<Message, Theme, iced::Renderer> for MdText {
         Size::new(self.width, Length::Shrink)
     }
 
-    fn layout(&self, tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+    fn layout(&mut self, tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
         let state = tree.state.downcast_mut::<State>();
         layout::sized(limits, self.width, Length::Shrink, |limits| {
             let bounds = limits.max();
@@ -230,7 +233,7 @@ impl Widget<Message, Theme, iced::Renderer> for MdText {
                 for r in &regions {
                     let r = Rectangle::new(
                         r.position() - Vector::new(span.padding.left, span.padding.top),
-                        r.size() + Size::new(span.padding.horizontal(), span.padding.vertical()),
+                        r.size() + Size::new(span.padding.x(), span.padding.y()),
                     );
                     renderer.fill_quad(
                         renderer::Quad { bounds: r + translation, border: highlight.border, ..Default::default() },
@@ -262,25 +265,34 @@ impl Widget<Message, Theme, iced::Renderer> for MdText {
         renderer.fill_paragraph(&state.paragraph, bounds.position(), self.color, *viewport);
     }
 
-    fn on_event(
+    fn update(
         &mut self,
         tree: &mut Tree,
-        event: Event,
+        event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _renderer: &iced::Renderer,
         _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
-    ) -> event::Status {
+    ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        // `draw` underlines the hovered link: redraw when that changes.
+        let hovered = cursor
+            .position_in(bounds)
+            .and_then(|p| state.paragraph.hit_span(p))
+            .filter(|&k| self.spans.get(k).is_some_and(|s| s.link.is_some()));
+        if hovered != state.hovered {
+            state.hovered = hovered;
+            shell.request_redraw();
+        }
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 state.down = true;
                 state.last = None;
                 state.link = None;
-                let Some(p) = cursor.position() else { return event::Status::Ignored };
+                let Some(p) = cursor.position() else { return };
                 if let Some(span) = cursor.position_in(bounds).and_then(|q| state.paragraph.hit_span(q)) {
                     if self.spans.get(span).is_some_and(|s| s.link.is_some()) {
                         state.link = Some((span, p));
@@ -325,7 +337,6 @@ impl Widget<Message, Theme, iced::Renderer> for MdText {
             }
             _ => {}
         }
-        event::Status::Ignored
     }
 
     fn mouse_interaction(

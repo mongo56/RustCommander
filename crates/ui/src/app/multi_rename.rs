@@ -7,10 +7,12 @@
 //! to the computed name). Name logic lives in `rc_core::rename`.
 
 use super::*;
+use crate::theme::{hspace};
+use iced::widget::operation;
 use crate::theme::filled;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, checkbox, column, container, mouse_area, row, scrollable, text, text_input, Column, Row, Space,
+    button, checkbox, column, container, mouse_area, row, scrollable, text, text_input, Column, Row,
 };
 use iced::{Alignment, Element, Length};
 use rc_core::rename::{self, Case, Options, Preview};
@@ -21,16 +23,16 @@ use std::collections::{HashMap, HashSet};
 const MAX_ROWS: usize = 2000;
 const LABEL_W: f32 = 76.0;
 
-fn name_input_id() -> text_input::Id {
-    text_input::Id::new("multi-rename-name")
+fn name_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("multi-rename-name")
 }
 
-fn edit_input_id() -> text_input::Id {
-    text_input::Id::new("multi-rename-edit")
+fn edit_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("multi-rename-edit")
 }
 
-fn list_id() -> scrollable::Id {
-    scrollable::Id::new("multi-rename-list")
+fn list_id() -> iced::widget::Id {
+    iced::widget::Id::new("multi-rename-list")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +199,7 @@ impl App {
         mr.read_others();
         mr.refresh();
         self.screen = Some(Screen::MultiRename(Box::new(mr)));
-        Task::batch([text_input::focus(name_input_id()), text_input::move_cursor_to_end(name_input_id())])
+        Task::batch([operation::focus(name_input_id()), operation::move_cursor_to_end(name_input_id())])
     }
 
     fn close_multi_rename(&mut self) {
@@ -243,14 +245,14 @@ impl App {
         mr.refresh();
         mr.editing = Some(i);
         mr.last_edit = i;
-        let focus = Task::batch([text_input::focus(edit_input_id()), text_input::move_cursor_to_end(edit_input_id())]);
+        let focus = Task::batch([operation::focus(edit_input_id()), operation::move_cursor_to_end(edit_input_id())]);
         if !scroll {
             return focus;
         }
         // Rows are about the same height, so the row's share of the list
         // keeps it in view.
         let y = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 };
-        Task::batch([focus, scrollable::snap_to(list_id(), scrollable::RelativeOffset { x: 0.0, y })])
+        Task::batch([focus, operation::snap_to(list_id(), scrollable::RelativeOffset { x: 0.0, y })])
     }
 
     pub(super) fn multi_rename_update(&mut self, msg: MrMsg) -> Task<Message> {
@@ -292,7 +294,7 @@ impl App {
             MrMsg::EditDone => {
                 mr.finish_edit();
                 mr.refresh();
-                return Task::batch([text_input::focus(name_input_id()), text_input::move_cursor_to_end(name_input_id())]);
+                return Task::batch([operation::focus(name_input_id()), operation::move_cursor_to_end(name_input_id())]);
             }
             MrMsg::Run => {
                 mr.finish_edit();
@@ -381,8 +383,8 @@ impl App {
                 return self.edit_row(last, true);
             }
             Some(Named::Escape) => MrMsg::Close,
-            Some(Named::Tab) if mods.shift() => return iced::widget::focus_previous(),
-            Some(Named::Tab) => return iced::widget::focus_next(),
+            Some(Named::Tab) if mods.shift() => return operation::focus_previous(),
+            Some(Named::Tab) => return operation::focus_next(),
             Some(Named::Enter) if !captured => MrMsg::Run,
             _ => {
                 let keyboard::Key::Character(c) = key else {
@@ -428,7 +430,7 @@ impl App {
 
         let header = row![
             text("Multi-rename").size(16),
-            Space::with_width(Length::Fill),
+            hspace(Length::Fill),
             text(format!("{} in {}", plural(mr.entries.len(), "item"), mr.dir.display()))
                 .size(12)
                 .color(colors.muted)
@@ -464,14 +466,14 @@ impl App {
         }
         let toggles = row![
             label("Options"),
-            checkbox("Regex", mr.opts.regex).on_toggle(|b| Message::MultiRename(MrMsg::Regex(b))).size(14).text_size(13),
-            checkbox("Match case", mr.opts.match_case)
+            checkbox(mr.opts.regex).label("Regex").on_toggle(|b| Message::MultiRename(MrMsg::Regex(b))).size(14).text_size(13),
+            checkbox(mr.opts.match_case).label("Match case")
                 .on_toggle(|b| Message::MultiRename(MrMsg::MatchCase(b)))
                 .size(14)
                 .text_size(13),
-            Space::with_width(Length::Fixed(12.0)),
+            hspace(12.0),
             cases,
-            Space::with_width(Length::Fill),
+            hspace(Length::Fill),
             text("Counter").size(13).color(colors.muted),
             small(Field::Start, &mr.start),
             text("step").size(12).color(colors.muted),

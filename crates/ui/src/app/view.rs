@@ -2,12 +2,13 @@
 //! the lazily filled icon and disk-space caches.
 
 use super::*;
+use crate::theme::{hspace, sized_space};
 use crate::ring::Ring;
 use crate::theme::filled;
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, center, checkbox, column, container, image, mouse_area, opaque, progress_bar, responsive, row,
-    stack, text, text_input, tooltip, Column, Row, Space,
+    stack, text, text_input, tooltip, Column, Row,
 };
 use iced::{Alignment, Element, Length, Padding, Vector};
 use rc_core::format;
@@ -101,8 +102,8 @@ impl App {
         // A divider being dragged with the software renderer.
         let base = match self.split_ghost {
             Some(x) => {
-                let line = container(Space::new(Length::Fixed(2.0), Length::Fill)).style(filled(theme::c().accent));
-                stack![base, row![Space::new(Length::Fixed((x - 1.0).max(0.0)), Length::Fill), line]].into()
+                let line = container(sized_space(2.0, Length::Fill)).style(filled(theme::c().accent));
+                stack![base, row![sized_space((x - 1.0).max(0.0), Length::Fill), line]].into()
             }
             None => base,
         };
@@ -170,9 +171,9 @@ impl App {
     /// A divider line that resizes what is left of it when dragged.
     fn split_line(&self, press: Message) -> Element<'_, Message> {
         let line = row![
-            Space::new(Length::Fixed(2.0), Length::Fill),
-            container(Space::new(Length::Fixed(1.0), Length::Fill)).style(filled(theme::c().border)),
-            Space::new(Length::Fixed(2.0), Length::Fill),
+            sized_space(2.0, Length::Fill),
+            container(sized_space(1.0, Length::Fill)).style(filled(theme::c().border)),
+            sized_space(2.0, Length::Fill),
         ];
         mouse_area(line)
             .on_press(press)
@@ -278,7 +279,7 @@ impl App {
         } else {
             theme::c().header
         };
-        let accent = container(Space::new(Length::Fill, Length::Fixed(2.0))).style(filled(strip));
+        let accent = container(sized_space(Length::Fill, 2.0)).style(filled(strip));
 
         // The suggestions dropdown floats over the file list.
         let mut list = stack![column![self.column_header(side), self.file_list(side, active)]];
@@ -387,7 +388,7 @@ impl App {
         container(
             row![
                 buttons,
-                Space::with_width(Length::Fill),
+                hspace(Length::Fill),
                 text(space).size(12).color(theme::c().muted).wrapping(Wrapping::None),
             ]
             .spacing(10)
@@ -466,7 +467,7 @@ impl App {
                         .color(if active { theme::c().text } else { theme::c().muted })
                         .wrapping(Wrapping::None),
                 }.width(Length::Fill))
-                .push_maybe(
+                .push(
                     self.git[side]
                         .marks_for(&panel.path)
                         .and_then(|v| v.branch.as_deref())
@@ -592,7 +593,7 @@ impl App {
             // Right-aligned by the container, not the text: iced_tiny_skia
             // 0.13 gets the redraw area of right-aligned text wrong, so the
             // label vanished when hovering recoloured it.
-            let label = text(format!("{label}{arrow}")).size((f32::from(theme::SIZE_SMALL) * list_scale(self.panel_zoom)).round());
+            let label = text(format!("{label}{arrow}")).size((theme::SIZE_SMALL * list_scale(self.panel_zoom)).round());
             let label = container(label).width(Length::Fill);
             let label = if right { label.align_x(Alignment::End) } else { label };
             button(label)
@@ -606,13 +607,13 @@ impl App {
         // The 10 px gaps between the columns are the drag handles of the
         // column on their right.
         let handle = |col: usize| {
-            let line = container(Space::new(Length::Fixed(1.0), Length::Fixed(12.0))).style(filled(theme::c().border));
+            let line = container(sized_space(1.0, 12.0)).style(filled(theme::c().border));
             mouse_area(container(line).center_x(Length::Fixed(10.0)))
                 .on_press(Message::ColumnPress(side, col))
                 .interaction(mouse::Interaction::ResizingHorizontally)
         };
         let mut header = row![
-            Space::with_width(ICON + 10.0),
+            hspace(ICON + 10.0),
             sort_button("Name", SortKey::Name, Length::Fill, false)
         ];
         if cols.ext {
@@ -725,7 +726,7 @@ impl App {
                 .height(ICON)
                 .opacity(if entry.hidden { 0.5_f32 } else { 1.0 })
                 .into(),
-            None => Space::new(ICON, ICON).into(),
+            None => sized_space(ICON, ICON).into(),
         };
 
         // While renaming, the name and extension columns become one input.
@@ -778,7 +779,7 @@ impl App {
                         .wrapping(Wrapping::None)
                         .width(Length::Fixed(9.0)),
                 ),
-                None => Space::new(9.0, 1.0).into(),
+                None => sized_space(9.0, 1.0).into(),
             });
         }
         if cols.size {
@@ -856,8 +857,8 @@ impl App {
                     .width(Length::Fill)
                     .clip(true),
                     progress_bar(0.0..=1.0, p.fraction())
-                        .width(Length::Fixed(220.0))
-                        .height(Length::Fixed(6.0))
+                        .length(Length::Fixed(220.0))
+                        .girth(Length::Fixed(6.0))
                         .style(theme::progress),
                     text(format!("{:>3.0}%", p.fraction() * 100.0)).size(12).width(Length::Fixed(40.0)),
                     text(speed).size(12).color(theme::c().muted).width(Length::Fixed(90.0)),
@@ -877,7 +878,7 @@ impl App {
 
     /// The editor of a hotlist folder's display name and comment.
     fn hot_edit_view<'a>(&'a self, dir: &'a str, name: &'a str, comment: &'a str, focus: usize) -> Element<'a, Message> {
-        let field = |hint: &'static str, value: &'a str, id: iced::widget::text_input::Id, on_input: fn(String) -> Message| {
+        let field = |hint: &'static str, value: &'a str, id: iced::widget::Id, on_input: fn(String) -> Message| {
             text_input(hint, value)
                 .id(id)
                 .on_input(on_input)
@@ -896,7 +897,7 @@ impl App {
             field("Comment", comment, dialog_comment_id(), Message::DialogComment),
             row![
                 text("Tab switches boxes").size(11).color(theme::c().muted),
-                Space::with_width(Length::Fill),
+                hspace(Length::Fill),
                 dialog_button("Cancel", Message::DialogCancel, false, focus == 0),
                 dialog_button("OK", Message::DialogSubmit, true, focus == 1),
             ]
@@ -1037,7 +1038,7 @@ impl App {
             content = content.push(field);
         }
         if let Dialog::Split { .. } = dialog {
-            let mut presets = row![text("Presets (Up/Down)").size(12).color(theme::c().muted), Space::with_width(Length::Fill)].spacing(6);
+            let mut presets = row![text("Presets (Up/Down)").size(12).color(theme::c().muted), hspace(Length::Fill)].spacing(6);
             for (label, _) in rc_core::split::PRESETS {
                 let value = label.split(" (").next().unwrap_or_default().to_string();
                 presets = presets.push(small_button(label, Message::DialogInput(value)));
@@ -1046,7 +1047,7 @@ impl App {
         }
         content = content.push(
             row![
-                Space::with_width(Length::Fill),
+                hspace(Length::Fill),
                 dialog_button("Cancel", Message::DialogCancel, false, focus == 0),
                 dialog_button(ok, Message::DialogSubmit, true, focus == 1),
             ]
@@ -1071,7 +1072,7 @@ impl App {
         content = content.push(text(key).size(12).color(theme::c().muted).width(Length::Fixed(12.0)));
         match icon.and_then(|path| self.icon(path, true)) {
             Some(icon) => content = content.push(image(icon).width(ICON).height(ICON)),
-            None => content = content.push(Space::with_width(ICON)),
+            None => content = content.push(hspace(ICON)),
         }
         let detail = elide_left(&detail, 66usize.saturating_sub(name.chars().count() * 6 / 5).max(16));
         content
@@ -1098,7 +1099,7 @@ impl App {
         let new_name = menu.naming.as_ref().filter(|_| !menu.renaming);
         for (i, item) in entries.iter().enumerate() {
             if i == selected {
-                items = items.push_maybe(new_name.map(|typed| new_submenu_row(typed)));
+                items = items.push(new_name.map(|typed| new_submenu_row(typed)));
             }
             let content = match item {
                 HotItem::Folder { path, .. } => {
@@ -1131,7 +1132,7 @@ impl App {
         }
         let n = entries.len();
         if selected >= n {
-            items = items.push_maybe(new_name.map(|typed| new_submenu_row(typed)));
+            items = items.push(new_name.map(|typed| new_submenu_row(typed)));
         }
         let in_menu = entries.iter().any(|it| it.folder() == Some(here.as_path()));
         let toggle = if in_menu { "Remove current folder" } else { "Add current folder" };
@@ -1164,7 +1165,7 @@ impl App {
         if !menu.at.is_empty() {
             header = header.push(small_button("Back", Message::HotlistBack));
         }
-        let content = column![header].push_maybe(empty).push(self.popup_list(items)).push(hint).spacing(10);
+        let content = column![header].push(empty).push(self.popup_list(items)).push(hint).spacing(10);
         container(content).padding(16).width(Length::Fixed(520.0)).style(theme::dialog).into()
     }
 
@@ -1238,12 +1239,12 @@ impl App {
             ]
             .spacing(8),
         ]
-        .push_maybe(resume)
+        .push(resume)
         .push(
             row![
                 answer(n - 3, false),
                 answer(n - 2, false),
-                Space::with_width(Length::Fill),
+                hspace(Length::Fill),
                 answer(n - 1, false),
             ]
             .spacing(8),
@@ -1311,11 +1312,11 @@ impl App {
             let status = self.status_clickable(with_tip(container(status.wrapping(Wrapping::None)).clip(true).into()));
             let hint: Element<'_, Message> = match hint {
                 Some(line) => line.into(),
-                None => Space::with_width(0).into(),
+                None => hspace(0).into(),
             };
-            let badges: Element<'_, Message> = self.term_badges().unwrap_or_else(|| Space::with_width(0).into());
+            let badges: Element<'_, Message> = self.term_badges().unwrap_or_else(|| hspace(0).into());
             return container(
-                row![status, Space::with_width(Length::Fill), badges, hint].spacing(theme::SPACING_LOOSE).align_y(Alignment::Center),
+                row![status, hspace(Length::Fill), badges, hint].spacing(theme::SPACING_LOOSE).align_y(Alignment::Center),
             )
                 .padding([1, 10])
                 .width(Length::Fill)
@@ -1478,7 +1479,7 @@ fn small_button(label: &str, message: Message) -> Element<'_, Message> {
 }
 
 fn hline<'a>() -> Element<'a, Message> {
-    container(Space::new(Length::Fill, Length::Fixed(1.0))).style(filled(theme::c().border)).into()
+    container(sized_space(Length::Fill, 1.0)).style(filled(theme::c().border)).into()
 }
 
 /// Ctrl+Shift+F2: compare options, toggled by click or their letter.
@@ -1486,7 +1487,7 @@ fn compare_view(opts: &CompareOptions, focus: usize) -> Element<'static, Message
     let option = |i: u8, key: &'static str, label: &'static str, hint: &'static str, on: bool| {
         let content = row![
             text(key).size(12).color(theme::c().muted).width(Length::Fixed(12.0)),
-            checkbox("", on).on_toggle(move |_| Message::CompareToggle(i)).size(14),
+            checkbox(on).on_toggle(move |_| Message::CompareToggle(i)).size(14),
             column![text(label).size(13), text(hint).size(11).color(theme::c().muted)].spacing(2),
         ]
         .spacing(8)
@@ -1499,7 +1500,7 @@ fn compare_view(opts: &CompareOptions, focus: usize) -> Element<'static, Message
         option(1, "D", "Ignore dates", "Differing files are marked on both sides", opts.ignore_date),
         option(2, "S", "Include subfolders", "Folders on both sides are marked if anything inside differs", opts.subfolders),
         row![
-            Space::with_width(Length::Fill),
+            hspace(Length::Fill),
             dialog_button("Cancel", Message::DialogCancel, false, focus == 0),
             dialog_button("Compare", Message::DialogSubmit, true, focus == 1),
         ]

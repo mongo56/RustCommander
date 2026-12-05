@@ -413,16 +413,16 @@ pub fn set_term(colors: TermColors) {
 
 /// The colours in use.
 // Shared text sizes, paddings and spacings for the screens that use them (values are the ones the screens had before).
-pub const SIZE_SMALL: u16 = 12;
-pub const SIZE_BODY: u16 = 13;
-pub const SIZE_HEAD: u16 = 14;
-pub const SIZE_TITLE: u16 = 16;
+pub const SIZE_SMALL: f32 = 12.0;
+pub const SIZE_BODY: f32 = 13.0;
+pub const SIZE_HEAD: f32 = 14.0;
+pub const SIZE_TITLE: f32 = 16.0;
 pub const PAD_TIGHT: [u16; 2] = [4, 12];
 pub const PAD_NORMAL: [u16; 2] = [8, 14];
 pub const PAD_LOOSE: [u16; 2] = [10, 14];
-pub const SPACING_TIGHT: u16 = 2;
-pub const SPACING_NORMAL: u16 = 8;
-pub const SPACING_LOOSE: u16 = 16;
+pub const SPACING_TIGHT: f32 = 2.0;
+pub const SPACING_NORMAL: f32 = 8.0;
+pub const SPACING_LOOSE: f32 = 16.0;
 
 pub fn c() -> Colors {
     *COLORS.read().unwrap_or_else(|e| e.into_inner())
@@ -456,6 +456,21 @@ pub fn list_row(bg: Color, hover: bool) -> impl Fn(&Theme, button::Status) -> bu
     }
 }
 
+/// Empty horizontal space of width `width` (was `Space::with_width`).
+pub fn hspace(width: impl Into<iced::Length>) -> iced::widget::Space {
+    iced::widget::Space::new().width(width)
+}
+
+/// Empty vertical space of height `height` (was `Space::with_height`).
+pub fn vspace(height: impl Into<iced::Length>) -> iced::widget::Space {
+    iced::widget::Space::new().height(height)
+}
+
+/// Empty space of the given size (was `Space::new(width, height)`).
+pub fn sized_space(width: impl Into<iced::Length>, height: impl Into<iced::Length>) -> iced::widget::Space {
+    iced::widget::Space::new().width(width).height(height)
+}
+
 pub fn theme() -> Theme {
     Theme::custom(
         "RustCommander".to_string(),
@@ -464,6 +479,7 @@ pub fn theme() -> Theme {
             text: c().text,
             primary: c().accent,
             success: c().success,
+            warning: rgb(0xe5c07b),
             danger: c().error,
         },
     )
@@ -482,7 +498,7 @@ pub fn hint_footer<'a, M: 'a>(
     hint: impl iced::widget::text::IntoFragment<'a>,
     color: Color,
     padding: [u16; 2],
-    spacing: u16,
+    spacing: f32,
     trailing: Option<iced::Element<'a, M>>,
 ) -> iced::Element<'a, M> {
     let hint = container(iced::widget::text(hint).size(SIZE_SMALL).color(color).wrapping(iced::widget::text::Wrapping::None))
@@ -557,7 +573,7 @@ const HINT_PAD_X: u16 = 8;
 
 /// Estimated width of a hint pair (chips, gap, action text, gap to the next pair).
 fn hint_width(h: &impl AsHint) -> f32 {
-    let char_w = SIZE_SMALL as f32 * 0.55;
+    let char_w = SIZE_SMALL * 0.55;
     let keys = h.keys();
     let chips: f32 = keys.iter().map(|k| k.chars().count() as f32 * char_w + 12.0).sum::<f32>() + 3.0 * keys.len().saturating_sub(1) as f32;
     let gap = if keys.is_empty() { 0.0 } else { 6.0 };
@@ -623,7 +639,7 @@ const COMPACT_LINES: usize = 3;
 
 /// Estimated width of a compact hint pair (small chips, no pill).
 fn compact_hint_width(h: &Hint) -> f32 {
-    let char_w = SIZE_SMALL as f32 * 0.55;
+    let char_w = SIZE_SMALL * 0.55;
     let keys: f32 = h.0.iter().map(|k| k.chars().count() as f32 * char_w + 8.0).sum::<f32>()
         + 2.0 * h.0.len().saturating_sub(1) as f32;
     let gap = if h.0.is_empty() { 0.0 } else { 4.0 };
@@ -743,10 +759,10 @@ pub fn key_hints_footer<'a, M: 'a>(
     width: f32,
     reserved: f32,
     padding: [u16; 2],
-    spacing: u16,
+    spacing: f32,
     trailing: Option<iced::Element<'a, M>>,
 ) -> iced::Element<'a, M> {
-    let room = width - reserved - 2.0 * padding[1] as f32 - spacing as f32;
+    let room = width - reserved - 2.0 * padding[1] as f32 - spacing;
     let mut row = iced::widget::Row::new().push(key_hints_row(hints, room)).spacing(spacing).align_y(iced::Alignment::Center);
     if let Some(t) = trailing {
         row = row.push(t);
@@ -850,7 +866,7 @@ pub fn input(_theme: &Theme, status: text_input::Status) -> text_input::Style {
         background: Background::Color(c().panel),
         border: Border {
             color: match status {
-                text_input::Status::Focused => c().accent,
+                text_input::Status::Focused { .. } => c().accent,
                 _ => c().border,
             },
             width: 1.0,

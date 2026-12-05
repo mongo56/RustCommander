@@ -11,9 +11,10 @@
 //! The mode and options are kept in `config.toml` `[sync]`.
 
 use super::*;
+use crate::theme::{hspace, vspace};
 use crate::theme::filled;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, checkbox, column, container, mouse_area, responsive, row, text, Column, Row, Space};
+use iced::widget::{button, checkbox, column, container, mouse_area, responsive, row, text, Column, Row};
 use iced::{Alignment, Color, Element, Length};
 use rc_core::panel::visible_start;
 use rc_core::sync::{self, Action, Comparison, Mode, State, Summary};
@@ -623,7 +624,7 @@ impl App {
             button(text(label).size(13)).on_press(Message::Sync(msg)).padding([4, 10]).style(theme::tab(on))
         };
         let toggle = |label: &'a str, on: bool, opt: Opt| {
-            checkbox(label, on).on_toggle(move |_| Message::Sync(SyncMsg::Toggle(opt))).size(14).text_size(13)
+            checkbox(on).label(label).on_toggle(move |_| Message::Sync(SyncMsg::Toggle(opt))).size(14).text_size(13)
         };
         let muted = |s: String| text(s).size(13).color(colors.muted);
 
@@ -640,7 +641,7 @@ impl App {
             modes = modes.push(choice(mode.label(), t.mode == mode, SyncMsg::Mode(mode)));
         }
         modes = modes
-            .push(Space::with_width(Length::Fixed(16.0)))
+            .push(hspace(16.0))
             .push(toggle("By content", t.by_content, Opt::ByContent))
             .push(toggle("Ignore dates", t.ignore_date, Opt::IgnoreDate))
             .push(toggle("Equal files", t.show_equal, Opt::ShowEqual));
@@ -649,7 +650,7 @@ impl App {
             filters = filters.push(choice(f.label(), t.filter == f, SyncMsg::Filter(f)));
         }
         filters = filters
-            .push(Space::with_width(Length::Fill))
+            .push(hspace(Length::Fill))
             .push(action("Defaults", SyncMsg::Defaults, false))
             .push(action("Skip all", SyncMsg::SkipAll, false));
         let header = container(
@@ -795,7 +796,7 @@ impl App {
         let footer = container(
             row![
                 container(left).width(Length::Fill).clip(true),
-                Space::with_width(Length::Fixed(8.0)),
+                hspace(8.0),
                 buttons
             ]
             .align_y(Alignment::Center),
@@ -848,7 +849,7 @@ impl App {
             button(text("Back").size(13)).on_press(Message::Sync(SyncMsg::Back)).padding([6, 14]).style(theme::fkey),
         ]
         .spacing(8);
-        col = col.push(Space::with_height(Length::Fixed(6.0))).push(buttons);
+        col = col.push(vspace(6.0)).push(buttons);
         container(container(col).padding(20).max_width(720.0).style(theme::dialog))
             .center(Length::Fill)
             .style(filled(colors.panel))

@@ -85,20 +85,20 @@ const DRAG_THRESHOLD: f32 = 6.0;
 const QUICK_SEARCH_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_SUGGESTIONS: usize = 12;
 
-fn dialog_input_id() -> text_input::Id {
-    text_input::Id::new("dialog-input")
+fn dialog_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("dialog-input")
 }
 
-fn dialog_comment_id() -> text_input::Id {
-    text_input::Id::new("dialog-comment")
+fn dialog_comment_id() -> iced::widget::Id {
+    iced::widget::Id::new("dialog-comment")
 }
 
-fn path_input_id() -> text_input::Id {
-    text_input::Id::new("path-input")
+fn path_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("path-input")
 }
 
-fn rename_input_id() -> text_input::Id {
-    text_input::Id::new("rename-input")
+fn rename_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("rename-input")
 }
 
 pub struct App {
@@ -1335,9 +1335,9 @@ impl App {
                 self.dropped.push(path);
                 // Several events arrive for one drop; ask for the position once.
                 if self.dropped.len() == 1 {
-                    return window::get_oldest()
+                    return window::oldest()
                         .and_then(|id| {
-                            window::run_with_handle(id, |h| rc_platform::cursor_in_window(native_handle(&h)))
+                            window::run(id, |h| rc_platform::cursor_in_window(native_handle(h)))
                         })
                         .map(Message::DropPosition);
                 }
@@ -1351,7 +1351,7 @@ impl App {
                 // A drop from another app leaves that app in front, which
                 // can hide our drop menu or Copy dialog: come to the front
                 // first (winit's focus gets past Windows' foreground lock).
-                let focus = window::get_oldest().and_then(window::gain_focus);
+                let focus = window::oldest().and_then(window::gain_focus);
                 // On the terminal (whole window, or the drop-down down to its bottom edge).
                 let on_drop = self.drop_bottom().is_some_and(|bottom| position.is_some_and(|(_, y)| y < bottom));
                 if matches!(self.screen, Some(Screen::Term(_))) || on_drop {
@@ -1485,7 +1485,7 @@ impl App {
                 self.focus_panel(side);
                 let text = remote::display(&self.panel(side).path);
                 self.path_edit = Some(PathEdit { side, text, suggestions: Vec::new(), selected: None, cache: None });
-                return Task::batch([text_input::focus(path_input_id()), text_input::select_all(path_input_id())]);
+                return Task::batch([iced::widget::operation::focus(path_input_id()), iced::widget::operation::select_all(path_input_id())]);
             }
             Message::PathInput(value) => {
                 if let Some(edit) = &mut self.path_edit {
@@ -1870,7 +1870,7 @@ impl App {
                 // Tab flips between the name and comment boxes.
                 *field = 1 - *field;
                 let id = if *field == 0 { dialog_input_id() } else { dialog_comment_id() };
-                return Task::batch([text_input::focus(id.clone()), text_input::select_all(id)]);
+                return Task::batch([iced::widget::operation::focus(id.clone()), iced::widget::operation::select_all(id)]);
             }
             let back = match named {
                 Some(Named::Tab) => Some(mods.shift()),
@@ -2577,7 +2577,7 @@ impl App {
         self.path_edit = None;
         self.rename = Some(rename);
         // `SelectRange` selects the stem once the input has focus.
-        text_input::focus(rename_input_id())
+        iced::widget::operation::focus(rename_input_id())
     }
 
     fn commit_rename(&mut self) {
@@ -2648,7 +2648,7 @@ impl App {
                     text.push(MAIN_SEPARATOR);
                 }
                 edit.text = text;
-                return Task::batch([self.refresh_suggestions(), text_input::move_cursor_to_end(path_input_id())]);
+                return Task::batch([self.refresh_suggestions(), iced::widget::operation::move_cursor_to_end(path_input_id())]);
             }
             _ => {}
         }
@@ -2753,7 +2753,7 @@ impl App {
         self.leave_edits();
         self.dialog = Some(dialog);
         self.dialog_focus = None;
-        Task::batch([text_input::focus(dialog_input_id()), text_input::select_all(dialog_input_id())])
+        Task::batch([iced::widget::operation::focus(dialog_input_id()), iced::widget::operation::select_all(dialog_input_id())])
     }
 
     /// Enter: the focused button (Cancel or the default one).
@@ -2867,7 +2867,7 @@ impl App {
                 Ok(false) => {
                     self.error("Wrong password");
                     self.dialog = Some(Dialog::Password { archive, input: String::new(), retry });
-                    return text_input::focus(dialog_input_id());
+                    return iced::widget::operation::focus(dialog_input_id());
                 }
                 Err(e) => self.error(format!("Can't open the archive: {e}")),
             },
@@ -3120,8 +3120,8 @@ impl App {
     /// Right-button drop: our own small menu (Copy here / Move here / More
     /// options / Cancel). Copy and Move use the app's transfer dialog and job.
     fn right_drop(&self, drop: RightDrop) -> Task<Message> {
-        window::get_oldest()
-            .and_then(|id| window::run_with_handle(id, |handle| rc_platform::drop_choice(native_handle(&handle))))
+        window::oldest()
+            .and_then(|id| window::run(id, |handle| rc_platform::drop_choice(native_handle(handle))))
             .map(move |choice| Message::RightDropPicked(Box::new(drop.clone()), choice))
     }
 
@@ -3129,11 +3129,11 @@ impl App {
     /// folder. `(folder, items)` is the drop's data object: from inside our
     /// window `shell_items` picks it; an outside drop hands over its own.
     fn drop_menu(&self, side: usize, folder: PathBuf, items: Vec<PathBuf>, target: PathBuf) -> Task<Message> {
-        window::get_oldest()
+        window::oldest()
             .and_then(move |id| {
                 let (folder, items, target) = (folder.clone(), items.clone(), target.clone());
-                window::run_with_handle(id, move |handle| {
-                    rc_platform::drop_menu(native_handle(&handle), &folder, &items, &target)
+                window::run(id, move |handle| {
+                    rc_platform::drop_menu(native_handle(handle), &folder, &items, &target)
                 })
             })
             .map(move |result| Message::DropMenuDone(side, result))
@@ -3159,11 +3159,11 @@ impl App {
             }
         }
         let n = items.len();
-        window::get_oldest()
+        window::oldest()
             .and_then(move |id| {
                 let items = items.clone();
-                window::run_with_handle(id, move |handle| {
-                    rc_platform::set_clipboard_files(native_handle(&handle), &items, cut)
+                window::run(id, move |handle| {
+                    rc_platform::set_clipboard_files(native_handle(handle), &items, cut)
                 })
             })
             .map(move |result| Message::ClipboardSet(result.map(|()| n), cut))
@@ -3192,11 +3192,11 @@ impl App {
     }
 
     fn drag_out(&self, side: usize, folder: PathBuf, items: Vec<PathBuf>) -> Task<Message> {
-        window::get_oldest()
+        window::oldest()
             .and_then(move |id| {
                 let (folder, items) = (folder.clone(), items.clone());
-                window::run_with_handle(id, move |handle| {
-                    rc_platform::drag_out(native_handle(&handle), &folder, &items)
+                window::run(id, move |handle| {
+                    rc_platform::drag_out(native_handle(handle), &folder, &items)
                 })
             })
             .map(move |result| Message::DragOutDone(side, result))
@@ -3341,12 +3341,12 @@ impl App {
         // (Items from an archive are temp copies: nothing to follow there.)
         let snap = (!in_archive).then(|| MenuSnap { background, folder: folder.clone(), before: before.clone() });
 
-        window::get_oldest()
+        window::oldest()
             .and_then(move |id| {
                 let (folder, items, before) = (folder.clone(), items.clone(), before.clone());
-                window::run_with_handle(id, move |handle| {
+                window::run(id, move |handle| {
                     let result =
-                        rc_platform::show_context_menu(native_handle(&handle), &folder, &items, extended, script);
+                        rc_platform::show_context_menu(native_handle(handle), &folder, &items, extended, script);
                     // What the menu created at once (New > Folder, New > Text
                     // Document, Create shortcut, ...).
                     let made = match (&result, in_archive) {
@@ -3375,11 +3375,11 @@ impl App {
         let items = vec![PathBuf::from(drive)];
         let extended = self.modifiers.shift();
 
-        window::get_oldest()
+        window::oldest()
             .and_then(move |id| {
                 let (folder, items) = (folder.clone(), items.clone());
-                window::run_with_handle(id, move |handle| {
-                    rc_platform::show_context_menu(native_handle(&handle), &folder, &items, extended, None)
+                window::run(id, move |handle| {
+                    rc_platform::show_context_menu(native_handle(handle), &folder, &items, extended, None)
                 })
             })
             .map(move |result| Message::ContextDone(side, result, None, None))
@@ -4104,9 +4104,9 @@ impl App {
     /// (`Message::Quit`).
     fn quit(&self) -> Task<Message> {
         self.net.cancel();
-        window::get_oldest()
+        window::oldest()
             .then(|id| match id {
-                Some(id) => window::run_with_handle(id, |h| rc_platform::window_placement(native_handle(&h))),
+                Some(id) => window::run(id, |h| rc_platform::window_placement(native_handle(h))),
                 None => Task::done(None),
             })
             .map(Message::Quit)
@@ -4628,9 +4628,9 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     out
 }
 
-fn native_handle(handle: &raw_window_handle::WindowHandle<'_>) -> isize {
-    match handle.as_raw() {
-        raw_window_handle::RawWindowHandle::Win32(h) => h.hwnd.get(),
+fn native_handle(window: &dyn window::Window) -> isize {
+    match window.window_handle().map(|h| h.as_raw()) {
+        Ok(raw_window_handle::RawWindowHandle::Win32(h)) => h.hwnd.get(),
         _ => 0,
     }
 }
@@ -4753,13 +4753,13 @@ pub fn hidden_until_placed(session: &Option<Session>) -> bool {
 
 /// Moves the (hidden) window to its saved place and shows it.
 fn restore_window(p: rc_platform::Placement) -> Task<Message> {
-    window::get_oldest().then(move |id| match id {
-        Some(id) => window::run_with_handle(id, move |h| {
+    window::oldest().then(move |id| match id {
+        Some(id) => window::run(id, move |h| {
                 crate::startup::mark("window placed");
-                rc_platform::restore_placement(native_handle(&h), &p)
+                rc_platform::restore_placement(native_handle(h), &p)
             })
             // Let winit know it's visible (and show it if placing failed).
-            .chain(window::change_mode(id, window::Mode::Windowed)),
+            .chain(window::set_mode(id, window::Mode::Windowed)),
         None => Task::none(),
     })
     .discard()

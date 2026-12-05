@@ -8,9 +8,11 @@
 //! the fields and the last results for the next Ctrl+F.
 
 use super::*;
+use crate::theme::{hspace};
+use iced::widget::operation;
 use crate::theme::filled;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, checkbox, column, container, mouse_area, responsive, row, text, text_input, Column, Row, Space};
+use iced::widget::{button, checkbox, column, container, mouse_area, responsive, row, text, text_input, Column, Row};
 use iced::{Alignment, Element, Length};
 use rc_core::duplicates::{self, Group};
 use rc_core::panel::visible_start;
@@ -23,8 +25,8 @@ const COL_DATE: f32 = 130.0;
 /// Height of the form, list header and footer (for paging estimates).
 const FIND_CHROME_H: f32 = 230.0;
 
-fn name_input_id() -> text_input::Id {
-    text_input::Id::new("find-name")
+fn name_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("find-name")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,7 +250,7 @@ impl App {
         find.root = root;
         find.query.hidden = hidden;
         self.screen = Some(Screen::Find(Box::new(find)));
-        Task::batch([text_input::focus(name_input_id()), text_input::select_all(name_input_id())])
+        Task::batch([operation::focus(name_input_id()), operation::select_all(name_input_id())])
     }
 
     /// Closes the tool (stopping its search), keeping it for the next open.
@@ -489,8 +491,8 @@ impl App {
         let msg = match named {
             Some(Named::Escape) if f.running.is_some() => FindMsg::Stop,
             Some(Named::Escape) => FindMsg::Close,
-            Some(Named::Tab) if mods.shift() => return iced::widget::focus_previous(),
-            Some(Named::Tab) => return iced::widget::focus_next(),
+            Some(Named::Tab) if mods.shift() => return operation::focus_previous(),
+            Some(Named::Tab) => return operation::focus_next(),
             // Enter in a text box (captured) starts the search through its
             // submit; elsewhere it goes to the hit, if there is one.
             Some(Named::Enter) if !captured => {
@@ -563,7 +565,7 @@ impl App {
             t
         };
         let toggle = |label: &'a str, on: bool, opt: Opt| {
-            checkbox(label, on).on_toggle(move |_| Message::Find(FindMsg::Toggle(opt))).size(14).text_size(13)
+            checkbox(on).label(label).on_toggle(move |_| Message::Find(FindMsg::Toggle(opt))).size(14).text_size(13)
         };
         let q = &f.query;
 
@@ -597,7 +599,7 @@ impl App {
             toggle("Archives", q.archives, Opt::Archives),
             toggle("Find duplicates", f.dups, Opt::Duplicates),
             {
-                let mut same = checkbox("Same name too", f.same_name).size(14).text_size(13);
+                let mut same = checkbox(f.same_name).label("Same name too").size(14).text_size(13);
                 if f.dups {
                     same = same.on_toggle(|_| Message::Find(FindMsg::Toggle(Opt::SameName)));
                 }
@@ -818,7 +820,7 @@ impl App {
         let footer = container(
             row![
                 container(left).width(Length::Fill).clip(true),
-                Space::with_width(Length::Fixed(8.0)),
+                hspace(8.0),
                 buttons
             ]
             .align_y(Alignment::Center),

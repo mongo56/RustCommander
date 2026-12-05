@@ -23,7 +23,7 @@ use super::term_activity::{raise, wants_cue, Activity, Attention, Check, TitleCu
 use super::term_glyphs::{self, Piece};
 use super::term_links::{Link, LinkTarget, Scan};
 use super::term_osc::{Cue, OscScan};
-use crate::theme::{filled, HintOwned};
+use crate::theme::{filled, hspace, sized_space, HintOwned};
 use alacritty_terminal::event::{Event as TermEvent, EventListener, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, State};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -44,7 +44,7 @@ use iced::advanced::{renderer, Clipboard, Renderer as _, Shell as IcedShell};
 use iced::alignment;
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
-use iced::widget::{button, column, container, mouse_area, pane_grid, row, text, tooltip, Row, Space};
+use iced::widget::{button, column, container, mouse_area, pane_grid, row, text, tooltip, Row};
 use iced::{Background, Color, Element, Font, Length, Pixels, Rectangle};
 use polling::{Event as PollEvent, PollMode, Poller};
 use std::sync::mpsc as std_mpsc;
@@ -113,8 +113,8 @@ fn search<T: EventListener>(term: &mut Term<T>, text: &str, older: Option<bool>)
     true
 }
 
-fn find_input_id() -> iced::widget::text_input::Id {
-    iced::widget::text_input::Id::new("terminal-find")
+fn find_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("terminal-find")
 }
 
 /// The blink cycle shared by the terminals.
@@ -145,12 +145,12 @@ fn measure(font: Font, size: f32, cell_h: f32) -> (f32, f32) {
     let sample = "0".repeat(N);
     let paragraph = iced::advanced::graphics::text::Paragraph::with_text(iced::advanced::Text {
         content: sample.as_str(),
-        bounds: Size::INFINITY,
+        bounds: Size::INFINITE,
         size: Pixels(size),
         line_height: LineHeight::Absolute(Pixels(cell_h)),
         font,
-        horizontal_alignment: alignment::Horizontal::Left,
-        vertical_alignment: alignment::Vertical::Top,
+        align_x: iced::advanced::text::Alignment::Left,
+        align_y: alignment::Vertical::Top,
         shaping: Shaping::Basic,
         wrapping: Wrapping::None,
     });
@@ -667,18 +667,18 @@ impl TermSession {
     /// The events of this terminal as messages; keyed by its id, so it keeps
     /// running across `subscription` calls (shown or not).
     pub(super) fn events(&self) -> Subscription<Message> {
-        let (id, slot) = (self.id, self.events.clone());
-        let (wakeup, visible) = (self.wakeup.clone(), self.visible.clone());
-        Subscription::run_with_id(
-            ("terminal", id),
+        let shared = (self.events.clone(), self.wakeup.clone(), self.visible.clone());
+        Subscription::run_with(Keyed { key: ("terminal", self.id), value: shared }, |keyed| {
+            let id = keyed.key.1;
+            let (slot, wakeup, visible) = keyed.value.clone();
             iced::stream::channel(64, move |output| async move {
                 let rx = slot.lock().ok().and_then(|mut s| s.take());
                 if let Some(rx) = rx {
                     std::thread::spawn(move || forward(id, rx, wakeup, visible, output, slot));
                 }
                 std::future::pending::<()>().await
-            }),
-        )
+            })
+        })
     }
 
     /// Sends `bytes` to the shell, scrolled back to the bottom.
@@ -1387,9 +1387,8 @@ impl App {
         if !(self.config.terminal_cursor_blink && frame.cursor_blinks && frame.cursor.is_some()) {
             return None;
         }
-        Some(Subscription::run_with_id(
-            "terminal-blink",
-            iced::stream::channel(1, |mut output| async move {
+        Some(Subscription::run_with("terminal-blink", |_| {
+            iced::stream::channel(1, |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
                 std::thread::spawn(move || loop {
                     std::thread::sleep(BLINK);
                     if let Err(e) = output.try_send(Message::Term(TermMsg::Blink)) {
@@ -1399,8 +1398,8 @@ impl App {
                     }
                 });
                 std::future::pending::<()>().await
-            }),
-        ))
+            })
+        }))
     }
 }
 
@@ -1411,13 +1410,27 @@ pub(super) fn poll_info(terms: &[TermSession]) -> Option<Subscription<Message>> 
         return None;
     }
     let key: Vec<(u64, u32)> = shells.iter().map(|s| (s.0, s.1)).collect();
-    Some(Subscription::run_with_id(
-        ("terminal-info", key),
+    Some(Subscription::run_with(Keyed { key: ("terminal-info", key), value: shells }, |keyed| {
+        let shells = keyed.value.clone();
         iced::stream::channel(8, move |output| async move {
             std::thread::spawn(move || poll(shells, output));
             std::future::pending::<()>().await
-        }),
-    ))
+        })
+    }))
+}
+
+/// Data for `Subscription::run_with` whose identity is only `key`: `value`
+/// (what the stream needs, e.g. `Arc`s) isn't hashed, like the stream of the
+/// old `run_with_id(key, stream)`.
+struct Keyed<K, V> {
+    key: K,
+    value: V,
+}
+
+impl<K: std::hash::Hash, V> std::hash::Hash for Keyed<K, V> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key.hash(state);
+    }
 }
 
 /// A polled shell: terminal id, process id, its grid, last known folder.
@@ -1993,8 +2006,8 @@ impl Grid<'_> {
             size: Pixels(m.size),
             line_height: LineHeight::Absolute(Pixels(ch)),
             font,
-            horizontal_alignment: alignment::Horizontal::Left,
-            vertical_alignment: alignment::Vertical::Top,
+            align_x: iced::advanced::text::Alignment::Left,
+            align_y: alignment::Vertical::Top,
             shaping: if run.complex { Shaping::Advanced } else { Shaping::Basic },
             wrapping: Wrapping::None,
         };
@@ -2079,7 +2092,7 @@ impl Widget<Message, Theme, iced::Renderer> for Grid<'_> {
         Size::new(Length::Fill, Length::Fill)
     }
 
-    fn layout(&self, _tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
         layout::atomic(limits, Length::Fill, Length::Fill)
     }
 
@@ -2101,48 +2114,52 @@ impl Widget<Message, Theme, iced::Renderer> for Grid<'_> {
         }
     }
 
-    fn on_event(
+    fn update(
         &mut self,
         tree: &mut Tree,
-        event: Event,
+        event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _renderer: &iced::Renderer,
         _clipboard: &mut dyn Clipboard,
         shell: &mut IcedShell<'_, Message>,
         _viewport: &Rectangle,
-    ) -> event::Status {
+    ) {
         // Checked before every frame, so a window resize resizes the grid.
         if let Event::Window(window::Event::RedrawRequested(_)) = event {
             if !self.metrics.fits_grid(layout.bounds().size()) {
-                return event::Status::Ignored;
+                return;
             }
             let (cols, lines) = self.metrics.grid_size(layout.bounds().size());
             if (cols, lines) != (self.frame.cols, self.frame.lines) {
                 shell.publish(Message::Term(TermMsg::Resize(self.id, cols, lines)));
             }
-            return event::Status::Ignored;
+            return;
         }
         let state = tree.state.downcast_mut::<GridState>();
         if let Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) = event {
             if mods.control() != state.mods.control() {
                 // Ctrl shows or hides the link under the mouse.
-                shell.request_redraw(window::RedrawRequest::NextFrame);
+                shell.request_redraw();
             }
-            state.mods = mods;
-            return event::Status::Ignored;
+            state.mods = *mods;
+            return;
         }
         let bounds = layout.bounds();
-        if let Event::Mouse(mouse::Event::CursorMoved { .. }) = event {
+        // The link under the mouse (drawn underlined while Ctrl is held) follows it.
+        if let Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft | mouse::Event::CursorEntered) =
+            event
+        {
             if state.mods.control() {
-                shell.request_redraw(window::RedrawRequest::NextFrame);
+                shell.request_redraw();
             }
         }
         // Ctrl+click on a link opens it; the program doesn't get the click.
         if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
             if let Some(link) = self.hovered_link(state, cursor, bounds) {
                 shell.publish(Message::Term(TermMsg::OpenLink(link.target.clone())));
-                return event::Status::Captured;
+                shell.capture_event();
+                return;
             }
         }
         let (cols, lines) = (self.frame.cols, self.frame.lines);
@@ -2156,18 +2173,19 @@ impl Widget<Message, Theme, iced::Renderer> for Grid<'_> {
             mouse::Button::Right => Some(Btn::Right),
             _ => None,
         };
-        match event {
+        let captured = match *event {
             Event::Mouse(mouse::Event::ButtonPressed(b)) => {
-                let Some(b) = button(b) else { return event::Status::Ignored };
-                let Some(at) = cursor.position_in(bounds) else { return event::Status::Ignored };
+                let Some(b) = button(b) else { return };
+                let Some(at) = cursor.position_in(bounds) else { return };
                 // The rim belongs to the line between split panes (dragging it resizes them).
                 let rim = PANE_GRAB / 2.0;
                 if at.x < rim || at.y < rim || at.x > bounds.width - rim || at.y > bounds.height - rim {
-                    return event::Status::Ignored;
+                    return;
                 }
                 if state.held.is_some() {
                     // A second button while one is down: ignored.
-                    return event::Status::Captured;
+                    shell.capture_event();
+                    return;
                 }
                 let (line, col, right) = cell_at(at, cols, lines);
                 let mut clicks = 1;
@@ -2184,7 +2202,7 @@ impl Widget<Message, Theme, iced::Renderer> for Grid<'_> {
                 state.held = Some(b);
                 state.last = Some((line, col, right));
                 send(Mouse::Down { button: b, line, col, right, clicks, mods });
-                event::Status::Captured
+                true
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.held.is_some() => {
                 let at = Point::new(position.x - bounds.x, position.y - bounds.y);
@@ -2193,23 +2211,23 @@ impl Widget<Message, Theme, iced::Renderer> for Grid<'_> {
                     state.last = Some((line, col, right));
                     send(Mouse::Drag { line, col, right, mods });
                 }
-                event::Status::Captured
+                true
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) if self.frame.hover => {
-                let Some(at) = cursor.position_in(bounds) else { return event::Status::Ignored };
+                let Some(at) = cursor.position_in(bounds) else { return };
                 let (line, col, _) = cell_at(at, cols, lines);
                 if state.last != Some((line, col, false)) {
                     state.last = Some((line, col, false));
                     send(Mouse::Hover { line, col, mods });
                 }
-                event::Status::Ignored
+                false
             }
             Event::Mouse(mouse::Event::ButtonReleased(b)) if state.held.is_some() && button(b) == state.held => {
-                let Some(b) = state.held.take() else { return event::Status::Ignored };
+                let Some(b) = state.held.take() else { return };
                 let at = cursor.position().map(|p| Point::new(p.x - bounds.x, p.y - bounds.y)).unwrap_or(Point::ORIGIN);
                 let (line, col, _) = cell_at(at, cols, lines);
                 send(Mouse::Up { button: b, line, col, mods });
-                event::Status::Captured
+                true
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 let amount = match delta {
@@ -2231,16 +2249,20 @@ impl Widget<Message, Theme, iced::Renderer> for Grid<'_> {
                         };
                         shell.publish(Message::Term(TermMsg::Zoom(self.id, step)));
                     }
-                    return event::Status::Captured;
+                    shell.capture_event();
+                    return;
                 }
                 if amount != 0 {
                     let at = cursor.position_in(bounds).unwrap_or(Point::ORIGIN);
                     let (line, col, _) = cell_at(at, cols, lines);
                     send(Mouse::Wheel { lines: amount, line, col, mods });
                 }
-                event::Status::Captured
+                true
             }
-            _ => event::Status::Ignored,
+            _ => false,
+        };
+        if captured {
+            shell.capture_event();
         }
     }
 
@@ -3502,8 +3524,8 @@ impl App {
             }
         }
         if flash {
-            return iced::window::get_oldest()
-                .and_then(|id| iced::window::run_with_handle(id, |h| rc_platform::flash_taskbar(super::native_handle(&h))))
+            return iced::window::oldest()
+                .and_then(|id| iced::window::run(id, |h| rc_platform::flash_taskbar(super::native_handle(h))))
                 .discard();
         }
         Task::none()
@@ -3570,7 +3592,7 @@ impl App {
             if let Some(t) = self.term_mut(id) {
                 t.find.get_or_insert_with(Find::default);
             }
-            return Task::batch([text_input::focus(find_input_id()), text_input::select_all(find_input_id())]);
+            return Task::batch([iced::widget::operation::focus(find_input_id()), iced::widget::operation::select_all(find_input_id())]);
         }
         if t.find.is_some() {
             let step = match named {
@@ -3642,9 +3664,9 @@ impl App {
     /// The panes of the tab holding terminal `id` (focused), its find bar.
     fn term_body(&self, id: u64) -> Element<'_, Message> {
         let colors = theme::c();
-        let Some(t) = self.term(id) else { return Space::new(Length::Fill, Length::Fill).into() };
+        let Some(t) = self.term(id) else { return sized_space(Length::Fill, Length::Fill).into() };
         let Some(tab) = self.tab_of(id).map(|i| &self.term_tabs[i]) else {
-            return Space::new(Length::Fill, Length::Fill).into();
+            return sized_space(Length::Fill, Length::Fill).into();
         };
         let bindings = self.keymap.bindings();
         let back = keymap::Keymap::keys_for(&bindings, Command::ToggleTerminal).first().map(|k| k.to_string());
@@ -3653,7 +3675,7 @@ impl App {
         // The keys are in the tabs' "(?)"; a footer only points out a missing way back.
         let footer = back.is_none().then(|| {
             row![
-                Space::with_width(Length::Fill),
+                hspace(Length::Fill),
                 text("Bind cm_ToggleTerminal to a key to get back to the panels")
                     .size(12)
                     .color(colors.muted)
@@ -3707,7 +3729,7 @@ impl App {
                 .style(filled(colors.header)),
             );
         }
-        container(body.push_maybe(footer))
+        container(body.push(footer))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(filled(t.frame.bg))
@@ -3717,7 +3739,7 @@ impl App {
     /// Terminal `id`'s grid and scrollbar in its pane; `focus`: it gets the
     /// keys; `frame`: drawn framed (split panes), in the accent colour if `true`.
     fn term_pane(&self, id: u64, focus: bool, frame: Option<bool>) -> Element<'_, Message> {
-        let Some(t) = self.term(id) else { return Space::new(Length::Fill, Length::Fill).into() };
+        let Some(t) = self.term(id) else { return sized_space(Length::Fill, Length::Fill).into() };
         // An unfocused pane draws its cursor hollow, like an unfocused window.
         let focused = self.focused && focus;
         let cursor_off = self.term_blink.off && focused && t.frame.cursor_blinks && self.config.terminal_cursor_blink;
@@ -3802,12 +3824,12 @@ mod tests {
                 let sample = "0".repeat(100);
                 let p = Paragraph::with_text(iced::advanced::Text {
                     content: sample.as_str(),
-                    bounds: Size::INFINITY,
+                    bounds: Size::INFINITE,
                     size: Pixels(14.0),
                     line_height: LineHeight::Absolute(Pixels(18.0)),
                     font,
-                    horizontal_alignment: alignment::Horizontal::Left,
-                    vertical_alignment: alignment::Vertical::Top,
+                    align_x: iced::advanced::text::Alignment::Left,
+                    align_y: alignment::Vertical::Top,
                     shaping: Shaping::Basic,
                     wrapping: Wrapping::None,
                 });
@@ -4236,12 +4258,12 @@ mod tests {
             };
             let p = Paragraph::with_text(iced::advanced::Text {
                 content: "0",
-                bounds: Size::INFINITY,
+                bounds: Size::INFINITE,
                 size: Pixels(14.0),
                 line_height: LineHeight::Absolute(Pixels(18.0)),
                 font,
-                horizontal_alignment: alignment::Horizontal::Left,
-                vertical_alignment: alignment::Vertical::Top,
+                align_x: iced::advanced::text::Alignment::Left,
+                align_y: alignment::Vertical::Top,
                 shaping: Shaping::Basic,
                 wrapping: Wrapping::None,
             });
@@ -4788,6 +4810,7 @@ mod tests {
                 font,
                 bounds: Size::new((run.cells + 1) as f32 * m.cell_w, m.cell_h),
                 shaping: if run.complex { Shaping::Advanced } else { Shaping::Basic },
+                align_x: iced::advanced::text::Alignment::Left,
             };
             std::hint::black_box(cache.allocate(fonts, key));
         }

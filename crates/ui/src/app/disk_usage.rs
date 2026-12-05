@@ -19,13 +19,13 @@
 //! again on a worker, never on the UI thread).
 
 use super::*;
-use crate::theme::filled;
+use crate::theme::{filled, hspace, sized_space};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, responsive, row, text, Column, Row, Space};
+use iced::widget::{button, column, container, mouse_area, responsive, row, text, Column, Row};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Widget};
 use iced::advanced::{renderer, Clipboard, Shell};
-use iced::{event, Alignment, Background, Border, Color, Element, Event, Length, Rectangle, Size, Theme};
+use iced::{Alignment, Background, Border, Color, Element, Event, Length, Rectangle, Size, Theme};
 use rc_core::disk_usage::{self, Measure, NodeKind, Tree, ROOT};
 use rc_core::treemap::{self, Rect, Tile};
 use rc_core::format;
@@ -838,11 +838,11 @@ impl App {
             return Task::none();
         };
         let items = vec![path];
-        window::get_oldest()
+        window::oldest()
             .and_then(move |id| {
                 let (folder, items) = (folder.clone(), items.clone());
-                window::run_with_handle(id, move |handle| {
-                    rc_platform::show_context_menu(native_handle(&handle), &folder, &items, extended, None)
+                window::run(id, move |w| {
+                    rc_platform::show_context_menu(native_handle(w), &folder, &items, extended, None)
                 })
             })
             .map(|result| Message::DiskUsage(DuMsg::ContextDone(result)))
@@ -1227,7 +1227,7 @@ impl App {
                     })
                     .into()
             }
-            None => container(Space::new(Length::Fill, Length::Fill))
+            None => container(sized_space(Length::Fill, Length::Fill))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(filled(colors.panel))
@@ -1238,7 +1238,7 @@ impl App {
             Some(s) => {
                 let ext_header = container(
                     row![
-                        Space::with_width(Length::Fixed(EXT_SWATCH)),
+                        hspace(Length::Fixed(EXT_SWATCH)),
                         head_cell("Type", Length::Fill, false),
                         head_cell(size_label, Length::Fixed(EXT_SIZE), true),
                         head_cell("%", Length::Fixed(EXT_PCT), true),
@@ -1272,7 +1272,7 @@ impl App {
                     });
                 column![ext_header, body].width(Length::Fixed(EXT_W)).into()
             }
-            None => container(Space::new(Length::Fixed(EXT_W), Length::Fill)).style(filled(colors.panel)).into(),
+            None => container(sized_space(Length::Fixed(EXT_W), Length::Fill)).style(filled(colors.panel)).into(),
         };
 
         let map: Element<'a, Message> = match &d.scanned {
@@ -1284,7 +1284,7 @@ impl App {
                 selected: s.outline.rows.get(d.cursor).map(|r| r.0),
                 ext_sel: d.ext_sel,
             }),
-            None => Space::new(Length::Fill, Length::Fill).into(),
+            None => sized_space(Length::Fill, Length::Fill).into(),
         };
         let map_title = match &d.scanned {
             Some(s) if s.zoom != ROOT => format!(
@@ -1384,7 +1384,7 @@ impl App {
         let footer = container(
             row![
                 container(left).width(Length::Fill).clip(true),
-                Space::with_width(Length::Fixed(8.0)),
+                hspace(Length::Fixed(8.0)),
                 buttons
             ]
             .align_y(Alignment::Center),
@@ -1408,7 +1408,7 @@ impl App {
         let count = s.tree.exts[id as usize].2;
         let bytes = s.ext_bytes[id as usize];
         let cell = |t: String| text(t).size(13).wrapping(Wrapping::None);
-        let swatch = container(Space::new(Length::Fixed(EXT_SWATCH), Length::Fixed(EXT_SWATCH)))
+        let swatch = container(sized_space(Length::Fixed(EXT_SWATCH), Length::Fixed(EXT_SWATCH)))
             .style(filled(hex_color(MAP_FILLS[color_slot(&s.ext_colors, id)])));
         let pct = share(bytes, s.tree.bytes(ROOT)) * 100.0;
         let right = |t: String, w: f32, color: Color| {
@@ -1454,13 +1454,13 @@ impl App {
                 .on_press(Message::DiskUsage(DuMsg::Toggle(i)))
                 .into()
         } else {
-            Space::with_width(Length::Fixed(ARROW_W)).into()
+            hspace(Length::Fixed(ARROW_W)).into()
         };
         let own = tree.bytes(node);
         let parent = tree.parent(node).map_or(own, |p| tree.bytes(p));
         let frac = share(own, parent);
         let bar = container(
-            container(Space::new(Length::Fixed((BAR_W * frac).round()), Length::Fixed(4.0))).style(filled(colors.accent)),
+            container(sized_space(Length::Fixed((BAR_W * frac).round()), Length::Fixed(4.0))).style(filled(colors.accent)),
         )
         .width(Length::Fixed(BAR_W))
         .height(Length::Fixed(4.0))
@@ -1477,7 +1477,7 @@ impl App {
         };
 
         let content = row![
-            Space::with_width(Length::Fixed(INDENT * depth as f32)),
+            hspace(Length::Fixed(INDENT * depth as f32)),
             arrow,
             name,
             container(size).width(Length::Fixed(COL_SIZE)).align_x(Alignment::End),
@@ -1776,7 +1776,7 @@ impl<Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for Treemap<
         Size::new(Length::Fill, Length::Fill)
     }
 
-    fn layout(&self, wtree: &mut widget::Tree, _renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+    fn layout(&mut self, wtree: &mut widget::Tree, _renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
         let node = layout::atomic(limits, Length::Fill, Length::Fill);
         let state = wtree.state.downcast_mut::<MapState>();
         let zoom = if (self.zoom as usize) < self.tree.nodes.len() { self.zoom } else { ROOT };
@@ -1797,20 +1797,21 @@ impl<Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for Treemap<
         node
     }
 
-    fn on_event(
+    fn update(
         &mut self,
         wtree: &mut widget::Tree,
-        event: Event,
+        event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _renderer: &Renderer,
         _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
-    ) -> event::Status {
+    ) {
         let state = wtree.state.downcast_mut::<MapState>();
         let at = cursor.position_in(layout.bounds());
         match event {
+            // `draw` doesn't show the hover; the published message redraws anyway.
             Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) => {
                 let now = at.and_then(|p| hit(&state.tiles, p.x, p.y, state.hover));
                 if now != state.hover {
@@ -1818,23 +1819,22 @@ impl<Renderer: renderer::Renderer> Widget<Message, Theme, Renderer> for Treemap<
                     let node = now.map(|i| state.tiles[i].node);
                     shell.publish(Message::DiskUsage(DuMsg::Hover(node)));
                 }
-                event::Status::Ignored
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let Some(p) = at else { return event::Status::Ignored };
+                let Some(p) = at else { return };
                 if let Some(i) = hit(&state.tiles, p.x, p.y, state.hover) {
                     shell.publish(Message::DiskUsage(DuMsg::MapClick(state.tiles[i].node)));
                 }
-                event::Status::Captured
+                shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
-                let Some(p) = at else { return event::Status::Ignored };
+                let Some(p) = at else { return };
                 if let Some(i) = hit(&state.tiles, p.x, p.y, state.hover) {
                     shell.publish(Message::DiskUsage(DuMsg::MapRightClick(state.tiles[i].node)));
                 }
-                event::Status::Captured
+                shell.capture_event();
             }
-            _ => event::Status::Ignored,
+            _ => {}
         }
     }
 

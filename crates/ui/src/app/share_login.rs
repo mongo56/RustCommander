@@ -5,7 +5,9 @@
 //! it is typed; it is moved into the worker on OK and never stored or logged.
 
 use super::*;
-use iced::widget::{button, column, container, row, text, text_input, Space};
+use crate::theme::{hspace};
+use iced::widget::operation;
+use iced::widget::{button, column, container, row, text, text_input};
 use iced::{Alignment, Element, Length};
 use rc_platform::ShareError;
 
@@ -63,9 +65,9 @@ fn shown_name(share: &str) -> &str {
 
 fn focus_task(c: Control) -> Task<Message> {
     match c {
-        Control::User => Task::batch([text_input::focus(dialog_input_id()), text_input::select_all(dialog_input_id())]),
+        Control::User => Task::batch([operation::focus(dialog_input_id()), operation::select_all(dialog_input_id())]),
         Control::Password => {
-            Task::batch([text_input::focus(dialog_comment_id()), text_input::select_all(dialog_comment_id())])
+            Task::batch([operation::focus(dialog_comment_id()), operation::select_all(dialog_comment_id())])
         }
         _ => attrib::unfocus_boxes(),
     }
@@ -277,7 +279,7 @@ impl App {
             remember,
             row![
                 text(status).size(11).color(c.muted),
-                Space::with_width(Length::Fill),
+                hspace(Length::Fill),
                 view::dialog_button("Cancel", Message::Share(ShareMsg::Cancel), false, d.focus == Control::Cancel),
                 view::dialog_button("OK", Message::Share(ShareMsg::Ok), true, d.focus == Control::Ok),
             ]

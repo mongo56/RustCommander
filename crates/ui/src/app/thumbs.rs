@@ -15,9 +15,10 @@
 //! same messages, and only the cursor keys move in two dimensions.
 
 use super::*;
+use crate::theme::{sized_space};
 use crate::theme::filled;
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, image as image_widget, mouse_area, responsive, Column, Row, Space};
+use iced::widget::{column, container, image as image_widget, mouse_area, responsive, Column, Row};
 use iced::{Alignment, Border, ContentFit, Element, Length};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
@@ -320,7 +321,7 @@ impl App {
             Some(handle) => image_widget(handle).content_fit(ContentFit::ScaleDown).opacity(opacity).into(),
             None => match self.big_icon(entry).or_else(|| self.entry_icon(entry)) {
                 Some(handle) => image_widget(handle).width(BIG_ICON).height(BIG_ICON).opacity(opacity).into(),
-                None => Space::new(BIG_ICON, BIG_ICON).into(),
+                None => sized_space(BIG_ICON, BIG_ICON).into(),
             },
         };
         let picture = container(picture).center(Length::Fixed(size));

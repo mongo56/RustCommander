@@ -7,9 +7,11 @@
 //! edits the same list as Ctrl+D (`App::hotlist`), saved at once.
 
 use super::*;
+use crate::theme::{hspace, vspace, sized_space};
+use iced::widget::operation;
 use crate::hotlist::{self, HotItem, TreeRow};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, image, mouse_area, opaque, responsive, row, text, text_input, tooltip, Column, Row, Space};
+use iced::widget::{button, column, container, image, mouse_area, opaque, responsive, row, text, text_input, tooltip, Column, Row};
 use iced::{Alignment, Color, Element, Length, Padding};
 use crate::theme::filled;
 use std::cell::{Cell, RefCell};
@@ -27,8 +29,8 @@ const TITLE_FULL_W: f32 = 165.0;
 const TITLE_COUNT_W: f32 = 230.0;
 const BAR_FULL_W: f32 = 210.0;
 
-fn name_input_id() -> text_input::Id {
-    text_input::Id::new("tree-name-input")
+fn name_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("tree-name-input")
 }
 
 /// Tree state; the entries themselves are `App::hotlist`.
@@ -361,7 +363,7 @@ impl App {
         let Some(HotItem::Menu { name, .. }) = hotlist::get(&self.hotlist, &path) else { return Task::none() };
         self.tree.naming = Some(Naming { path: path.clone(), text: name.clone(), new });
         self.tree_set_cursor(path);
-        Task::batch([text_input::focus(name_input_id()), text_input::select_all(name_input_id())])
+        Task::batch([operation::focus(name_input_id()), operation::select_all(name_input_id())])
     }
 
     /// New group after `target` (or at the end), then its name is typed.
@@ -910,8 +912,8 @@ impl App {
                 if let Some(p) = &target {
                     self.tree_set_cursor(p.clone());
                 }
-                return window::get_oldest()
-                    .and_then(|id| window::run_with_handle(id, |h| rc_platform::cursor_in_window(native_handle(&h))))
+                return window::oldest()
+                    .and_then(|id| window::run(id, |h| rc_platform::cursor_in_window(native_handle(h))))
                     .map(move |pos| Message::Tree(TreeMsg::MenuAt(target.clone(), pos)));
             }
             TreeMsg::MenuAt(target, pos) => {
@@ -1032,7 +1034,7 @@ impl App {
         } else {
             c.header
         };
-        let accent = container(Space::new(Length::Fill, Length::Fixed(2.0))).style(filled(strip));
+        let accent = container(sized_space(Length::Fill, 2.0)).style(filled(strip));
 
         // What fits beside the tab: the folder count only when wide, `Hide left` shrinks to an arrow, and the
         // second action gets a shorter label (the bar wraps when even that doesn't fit). Widths are estimates.
@@ -1040,7 +1042,7 @@ impl App {
         let folders = count_folders(&self.hotlist);
         let mut title_row = row![
             button(text("Hotlist").size(12).wrapping(Wrapping::None)).padding([3, 10]).style(theme::tab(true)),
-            Space::with_width(Length::Fill),
+            hspace(Length::Fill),
             self.hide_left_button(width < TITLE_FULL_W),
         ];
         if width >= TITLE_COUNT_W {
@@ -1149,7 +1151,7 @@ impl App {
                 let end = (start + fit).min(len);
                 let mut list = Column::with_children((start..end).map(|i| self.tree_row(&rows[i], i, focused, spot.as_ref())));
                 if spot.as_ref().is_some_and(|s| s.mark == Mark::End) {
-                    list = list.push(container(Space::new(Length::Fill, Length::Fixed(2.0))).style(filled(theme::c().accent)));
+                    list = list.push(container(sized_space(Length::Fill, 2.0)).style(filled(theme::c().accent)));
                 }
                 let view = container(list).width(Length::Fill).height(Length::Fill).clip(true);
                 let bar = scrollbar::attach(view, start as f32, fit as f32, len as f32, move |at| {
@@ -1177,9 +1179,9 @@ impl App {
 
     fn tree_row(&self, r: &TreeRow, i: usize, focused: bool, spot: Option<&Spot>) -> Element<'_, Message> {
         let c = theme::c();
-        let Some(item) = hotlist::get(&self.hotlist, &r.path) else { return Space::with_height(ROW_H).into() };
+        let Some(item) = hotlist::get(&self.hotlist, &r.path) else { return vspace(ROW_H).into() };
         let cursor = r.path == self.tree.cursor;
-        let mut content = Row::new().spacing(6).align_y(Alignment::Center).push(Space::with_width(r.depth as f32 * INDENT));
+        let mut content = Row::new().spacing(6).align_y(Alignment::Center).push(hspace(r.depth as f32 * INDENT));
         let naming = self.tree.naming.as_ref().filter(|n| n.path == r.path);
         match item {
             HotItem::Menu { expanded, items, .. } => {
@@ -1217,10 +1219,10 @@ impl App {
                 };
             }
             HotItem::Folder { path: dir, .. } => {
-                content = content.push(Space::with_width(CHEVRON));
+                content = content.push(hspace(CHEVRON));
                 content = content.push(match self.icon(dir, true) {
                     Some(icon) => Element::from(image(icon).width(ICON).height(ICON)),
-                    None => Space::new(ICON, ICON).into(),
+                    None => sized_space(ICON, ICON).into(),
                 });
                 let here = self.sides.iter().any(|s| s.tabs[s.current].path == *dir);
                 let color = if here { c.selected } else { c.dir };
@@ -1245,7 +1247,7 @@ impl App {
             c.panel
         };
         let line = |depth: usize| {
-            container(container(Space::new(Length::Fill, Length::Fixed(2.0))).style(filled(c.accent)))
+            container(container(sized_space(Length::Fill, 2.0)).style(filled(c.accent)))
                 .padding(Padding { left: 10.0 + depth as f32 * INDENT, ..Padding::ZERO })
                 .width(Length::Fill)
         };
@@ -1257,9 +1259,9 @@ impl App {
         };
         let height = if above.is_some() || below.is_some() { ROW_H - 2.0 } else { ROW_H };
         let body = column![]
-            .push_maybe(above)
+            .push(above)
             .push(container(content.padding([0, 10]).height(height)).width(Length::Fill).clip(true))
-            .push_maybe(below);
+            .push(below);
         let path = r.path.clone();
         let mut area = mouse_area(container(body).width(Length::Fill).height(ROW_H).style(filled(background)))
             .on_middle_press(Message::Tree(TreeMsg::Middle(path.clone())))
@@ -1313,7 +1315,7 @@ impl App {
             };
             // Separators before the adding and the removing part.
             if i > 0 && matches!(action, Action::NewGroup | Action::Remove) {
-                let rule = container(Space::new(Length::Fill, Length::Fixed(1.0))).style(filled(c.border));
+                let rule = container(sized_space(Length::Fill, 1.0)).style(filled(c.border));
                 list = list.push(container(rule).padding([4, 6]));
                 height += 9.0;
             }
@@ -1323,7 +1325,7 @@ impl App {
                 button(
                     row![
                         text(label).size(13).color(color).wrapping(Wrapping::None),
-                        Space::with_width(Length::Fill),
+                        hspace(Length::Fill),
                         text(key).size(11).color(c.muted).wrapping(Wrapping::None),
                     ]
                     .spacing(12)

@@ -6,7 +6,9 @@
 //! It is never shown, stored or logged.
 
 use super::*;
-use iced::widget::{column, container, row, text, text_input, Space};
+use crate::theme::{hspace};
+use iced::widget::operation;
+use iced::widget::{column, container, row, text, text_input};
 use iced::{Alignment, Element, Length};
 use rc_core::ops::Secret;
 
@@ -50,12 +52,12 @@ impl std::fmt::Debug for PackDialog {
     }
 }
 
-fn password_id() -> text_input::Id {
-    text_input::Id::new("pack-password")
+fn password_id() -> iced::widget::Id {
+    iced::widget::Id::new("pack-password")
 }
 
-fn confirm_id() -> text_input::Id {
-    text_input::Id::new("pack-confirm")
+fn confirm_id() -> iced::widget::Id {
+    iced::widget::Id::new("pack-confirm")
 }
 
 fn focus_task(c: Control) -> Task<Message> {
@@ -65,7 +67,7 @@ fn focus_task(c: Control) -> Task<Message> {
         Control::Confirm => confirm_id(),
         Control::Cancel | Control::Ok => return attrib::unfocus_boxes(),
     };
-    Task::batch([text_input::focus(id.clone()), text_input::select_all(id)])
+    Task::batch([operation::focus(id.clone()), operation::select_all(id)])
 }
 
 /// The archive the typed name stands for: relative to `base`, with `.zip`
@@ -208,7 +210,7 @@ impl App {
     pub(super) fn pack_view<'a>(&'a self, d: &'a PackDialog) -> Element<'a, Message> {
         let c = theme::c();
         let label = |s: &'static str| text(s).size(12).color(c.muted);
-        let field = |value: &'a str, id: text_input::Id, on_input: fn(String) -> PackMsg| {
+        let field = |value: &'a str, id: iced::widget::Id, on_input: fn(String) -> PackMsg| {
             text_input("", value)
                 .id(id)
                 .on_input(move |s| Message::Pack(on_input(s)))
@@ -238,7 +240,7 @@ impl App {
         content = content.push(
             row![
                 text("Tab moves between the controls").size(11).color(c.muted),
-                Space::with_width(Length::Fill),
+                hspace(Length::Fill),
                 view::dialog_button("Cancel", Message::Pack(PackMsg::Cancel), false, d.focus == Control::Cancel),
                 view::dialog_button("Pack", Message::Pack(PackMsg::Ok), true, d.focus == Control::Ok),
             ]

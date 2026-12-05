@@ -10,7 +10,7 @@
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
 use iced::advanced::{overlay, renderer, Clipboard, Shell};
-use iced::{event, mouse, Element, Event, Length, Rectangle, Size, Vector};
+use iced::{mouse, Element, Event, Length, Rectangle, Size, Vector};
 
 pub struct Ring<'a, Message, Theme, Renderer> {
     children: Vec<Element<'a, Message, Theme, Renderer>>,
@@ -53,50 +53,46 @@ where
         Size::new(Length::Fill, Length::Fill)
     }
 
-    fn layout(&self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
         let max = limits.max();
         let row = layout::Limits::new(Size::ZERO, Size::new(max.width, self.row_h));
         let len = self.children.len();
         let nodes = self
             .children
-            .iter()
+            .iter_mut()
             .zip(&mut tree.children)
             .enumerate()
             .map(|(slot, (child, state))| {
                 let y = row_of(slot, self.top, len) as f32 * self.row_h;
-                child.as_widget().layout(state, renderer, &row).move_to((0.0, y))
+                child.as_widget_mut().layout(state, renderer, &row).move_to((0.0, y))
             })
             .collect();
         layout::Node::with_children(max, nodes)
     }
 
-    fn operate(&self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
-        operation.container(None, layout.bounds(), &mut |operation| {
-            for ((child, state), layout) in self.children.iter().zip(&mut tree.children).zip(layout.children()) {
-                child.as_widget().operate(state, layout, renderer, operation);
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            for ((child, state), layout) in self.children.iter_mut().zip(&mut tree.children).zip(layout.children()) {
+                child.as_widget_mut().operate(state, layout, renderer, operation);
             }
         });
     }
 
-    fn on_event(
+    fn update(
         &mut self,
         tree: &mut Tree,
-        event: Event,
+        event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
-    ) -> event::Status {
-        self.children
-            .iter_mut()
-            .zip(&mut tree.children)
-            .zip(layout.children())
-            .map(|((child, state), layout)| {
-                child.as_widget_mut().on_event(state, event.clone(), layout, cursor, renderer, clipboard, shell, viewport)
-            })
-            .fold(event::Status::Ignored, event::Status::merge)
+    ) {
+        for ((child, state), layout) in self.children.iter_mut().zip(&mut tree.children).zip(layout.children()) {
+            child.as_widget_mut().update(state, event, layout, cursor, renderer, clipboard, shell, viewport);
+        }
     }
 
     fn mouse_interaction(
@@ -135,11 +131,12 @@ where
     fn overlay<'b>(
         &'b mut self,
         tree: &'b mut Tree,
-        layout: Layout<'_>,
+        layout: Layout<'b>,
         renderer: &Renderer,
+        viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        overlay::from_children(&mut self.children, tree, layout, renderer, translation)
+        overlay::from_children(&mut self.children, tree, layout, renderer, viewport, translation)
     }
 }
 

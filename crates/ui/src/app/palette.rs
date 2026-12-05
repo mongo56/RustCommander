@@ -9,8 +9,9 @@
 //! group (those included), `@` alone lists every group open.
 
 use super::*;
+use crate::theme::{hspace};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, text, Column, Space};
+use iced::widget::{button, column, container, row, text, Column};
 use iced::{Alignment, Element, Length};
 
 /// How many commands the palette remembers as recently run.
@@ -632,7 +633,7 @@ impl App {
             .width(Length::Fill)
             .clip(true);
         let count = if start_view { format!("{total} commands") } else { format!("{} found", p.lines.iter().filter(|l| matches!(l, Line::Item(_))).count()) };
-        let header = row![text("Command palette").size(16), Space::with_width(Length::Fill), text(count).size(12).color(colors.muted)]
+        let header = row![text("Command palette").size(16), hspace(Length::Fill), text(count).size(12).color(colors.muted)]
             .align_y(Alignment::Center);
         const HINTS: &[theme::Hint] = &[
             (&["Enter"], "run"),

@@ -8,11 +8,13 @@
 //! applied live, the compare options (`[compare]`) included.
 
 use super::*;
+use crate::theme::{hspace, sized_space};
+use iced::widget::operation;
 use crate::config::Edit;
 use crate::theme::filled;
 use iced::widget::scrollable::RelativeOffset;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, checkbox, column, container, mouse_area, responsive, row, scrollable, text, tooltip, Column, Row, Space};
+use iced::widget::{button, checkbox, column, container, mouse_area, responsive, row, text, tooltip, Column, Row};
 use iced::{Alignment, Element, Length};
 
 const ROW_H: f32 = 26.0;
@@ -45,24 +47,24 @@ const THEME_NOTE_W: f32 = 130.0;
 const KEYS_W: f32 = 240.0;
 const KEYS_W_NARROW: f32 = 170.0;
 
-fn list_id() -> scrollable::Id {
-    scrollable::Id::new("settings-list")
+fn list_id() -> iced::widget::Id {
+    iced::widget::Id::new("settings-list")
 }
 
-fn terminal_id() -> text_input::Id {
-    text_input::Id::new("settings-terminal")
+fn terminal_id() -> iced::widget::Id {
+    iced::widget::Id::new("settings-terminal")
 }
 
-fn shell_id() -> text_input::Id {
-    text_input::Id::new("settings-shell")
+fn shell_id() -> iced::widget::Id {
+    iced::widget::Id::new("settings-shell")
 }
 
-fn editor_id() -> text_input::Id {
-    text_input::Id::new("settings-editor")
+fn editor_id() -> iced::widget::Id {
+    iced::widget::Id::new("settings-editor")
 }
 
-fn hex_id(i: usize) -> text_input::Id {
-    text_input::Id::new(format!("settings-hex-{i}"))
+fn hex_id(i: usize) -> iced::widget::Id {
+    iced::widget::Id::from(format!("settings-hex-{i}"))
 }
 
 /// The commands the key bindings page lists: those matching the words typed in
@@ -156,7 +158,7 @@ fn filter_commands(query: &str, bindings: &[(String, Command)]) -> Vec<Command> 
 
 /// Focusing an id no widget has takes the focus from every text box.
 fn blur() -> Task<Message> {
-    text_input::focus(text_input::Id::new("settings-none"))
+    operation::focus(iced::widget::Id::new("settings-none"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,7 +430,7 @@ impl App {
             note: None,
         })));
         Task::batch([
-            scrollable::snap_to(list_id(), RelativeOffset::START),
+            operation::snap_to(list_id(), RelativeOffset::START),
             off_thread(rc_platform::detect_editors, |found| Message::Settings(SettingsMsg::Detected(found))),
             off_thread(rc_platform::detect_terminals, |found| {
                 Message::Settings(SettingsMsg::DetectedTerminals(found))
@@ -546,7 +548,7 @@ impl App {
         let visible = self.settings_visible(s);
         let at = visible.iter().position(|&r| r == s.row[s.page.index()]).unwrap_or(0);
         let y = if visible.len() > 1 { at as f32 / (visible.len() - 1) as f32 } else { 0.0 };
-        scrollable::snap_to(list_id(), RelativeOffset { x: 0.0, y })
+        operation::snap_to(list_id(), RelativeOffset { x: 0.0, y })
     }
 
     /// The current page's filter changed: the selection moves to a row still shown
@@ -589,11 +591,11 @@ impl App {
         let row = s.row[s.page.index()];
         match s.page {
             Page::General => match row {
-                ROW_EDITOR => Task::batch([text_input::focus(editor_id()), text_input::move_cursor_to_end(editor_id())]),
+                ROW_EDITOR => Task::batch([operation::focus(editor_id()), operation::move_cursor_to_end(editor_id())]),
                 ROW_TERMINAL => {
-                    Task::batch([text_input::focus(terminal_id()), text_input::move_cursor_to_end(terminal_id())])
+                    Task::batch([operation::focus(terminal_id()), operation::move_cursor_to_end(terminal_id())])
                 }
-                ROW_SHELL => Task::batch([text_input::focus(shell_id()), text_input::move_cursor_to_end(shell_id())]),
+                ROW_SHELL => Task::batch([operation::focus(shell_id()), operation::move_cursor_to_end(shell_id())]),
                 ROW_DROP_PUSH => self.settings_update(SettingsMsg::DropPush(!self.config.terminal_dropdown_push)),
                 ROW_DROP_SLIDE => self.settings_update(SettingsMsg::DropSlide(!self.config.terminal_dropdown_slide)),
                 ROW_MARKDOWN => self.settings_update(SettingsMsg::MarkdownViewer(!self.config.markdown_in_viewer)),
@@ -619,7 +621,7 @@ impl App {
                 let next = theme::PRESETS[i.map_or(0, |i| (i + 1) % theme::PRESETS.len())].id;
                 self.settings_update(SettingsMsg::Theme(next))
             }
-            Page::Colors => Task::batch([text_input::focus(hex_id(row - 1)), text_input::select_all(hex_id(row - 1))]),
+            Page::Colors => Task::batch([operation::focus(hex_id(row - 1)), operation::select_all(hex_id(row - 1))]),
         }
     }
 
@@ -1201,7 +1203,7 @@ impl App {
                 text("Settings").size(theme::SIZE_TITLE).wrapping(Wrapping::None),
                 tabs,
                 search,
-                Space::with_width(Length::Fill),
+                hspace(Length::Fill),
                 text(format!("{} of {total} shown", visible.len())).size(theme::SIZE_SMALL).color(colors.muted).wrapping(Wrapping::None),
             ]
             .spacing(theme::SPACING_LOOSE)
@@ -1250,7 +1252,7 @@ impl App {
             if narrow {
                 column![
                     row![label, control].spacing(theme::SPACING_NORMAL).align_y(Alignment::Center),
-                    row![Space::with_width(Length::Fixed(lw + 8.0)), hint(about)],
+                    row![hspace(lw + 8.0), hint(about)],
                 ]
                 .spacing(theme::SPACING_TIGHT)
                 .into()
@@ -1268,13 +1270,13 @@ impl App {
                 .align_y(Alignment::Center)
                 .into()
         };
-        let switch = |on: bool, m: SettingsMsg| checkbox("", on).on_toggle(move |_| msg(m.clone())).size(14);
+        let switch = |on: bool, m: SettingsMsg| checkbox(on).on_toggle(move |_| msg(m.clone())).size(14);
 
         let body: Element<'a, Message> = match s.page {
             Page::General => {
                 let cfg = &self.config;
                 let opts = self.compare_opts;
-                let text_box = |placeholder: &'a str, value: &'a str, id: text_input::Id, m: fn(String) -> SettingsMsg| {
+                let text_box = |placeholder: &'a str, value: &'a str, id: iced::widget::Id, m: fn(String) -> SettingsMsg| {
                     text_input(placeholder, value)
                         .id(id)
                         .on_input(move |v| msg(m(v)))
@@ -1436,7 +1438,7 @@ impl App {
                 if !filtered || !user.is_empty() {
                     list = list.push(heading("User commands (read-only: edit config.toml to change)")).extend(user);
                 }
-                list.push_maybe((!filtered && self.user_cmds.is_empty()).then(|| {
+                list.push((!filtered && self.user_cmds.is_empty()).then(|| {
                     container(hint("None. Add [[user_commands]] entries (name, run, key) to config.toml".into()))
                         .padding([2, 14])
                 }))
@@ -1460,7 +1462,7 @@ impl App {
                             text(cmd.description()).size(theme::SIZE_BODY).width(Length::Fill).wrapping(Wrapping::None),
                             text(changed).size(11).color(colors.selected).width(Length::Fixed(60.0)),
                         ]
-                        .push_maybe((!narrow).then(|| {
+                        .push((!narrow).then(|| {
                             text(cmd.id()).size(theme::SIZE_SMALL).color(colors.muted).width(Length::Fixed(200.0)).wrapping(Wrapping::None)
                         }))
                         .spacing(10)
@@ -1508,7 +1510,7 @@ impl App {
                 let mut chunks: Vec<Vec<&theme::Preset>> = vec![Vec::new()];
                 let mut used = 0.0;
                 for p in theme::PRESETS.iter() {
-                    let w = THEME_CHIP_W + theme::SPACING_NORMAL as f32;
+                    let w = THEME_CHIP_W + theme::SPACING_NORMAL;
                     if used + w > avail && !chunks.last().is_some_and(|c| c.is_empty()) {
                         chunks.push(Vec::new());
                         used = 0.0;
@@ -1519,7 +1521,7 @@ impl App {
                 let presets = chunks.into_iter().fold(Column::new().spacing(theme::SPACING_NORMAL), |col, chunk| {
                     col.push(chunk.into_iter().fold(Row::new().spacing(theme::SPACING_NORMAL), |r, p| {
                         let on = current.is_some_and(|c| c.id == p.id);
-                        let swatch = |c: iced::Color| container(Space::new(Length::Fill, 6)).style(filled(c));
+                        let swatch = |c: iced::Color| container(sized_space(Length::Fill, 6)).style(filled(c));
                         let pc = p.colors;
                         let content = column![
                             text(p.name).size(theme::SIZE_SMALL).color(pc.text).wrapping(Wrapping::None),
@@ -1548,7 +1550,7 @@ impl App {
                     if narrow {
                         let mut c = Column::new().spacing(theme::SPACING_TIGHT).push(row![label("Theme (Left / Right)"), presets].spacing(theme::SPACING_NORMAL));
                         if !custom.is_empty() {
-                            c = c.push(row![Space::with_width(Length::Fixed(lw + 8.0)), hint(custom)]);
+                            c = c.push(row![hspace(lw + 8.0), hint(custom)]);
                         }
                         c.into()
                     } else {
@@ -1581,7 +1583,7 @@ impl App {
                     } else {
                         super::term::term_color(i - APP_COLORS, true)
                     };
-                    let swatch = button(Space::new(36, 16))
+                    let swatch = button(sized_space(36, 16))
                         .on_press(msg(SettingsMsg::PickOpen(i)))
                         .padding(0)
                         .style(move |_: &Theme, status| button::Style {
@@ -1601,7 +1603,7 @@ impl App {
                         .width(Length::Fixed(90.0))
                         .style(theme::input);
                     let changed: Element<'a, Message> = if theme::to_hex(default) == theme::to_hex(value) {
-                        Space::with_width(Length::Fixed(70.0)).into()
+                        hspace(70.0).into()
                     } else {
                         button(text("Reset").size(11))
                             .on_press(msg(SettingsMsg::ResetColor(i)))
@@ -1744,7 +1746,7 @@ impl App {
                 .spacing(theme::SPACING_NORMAL)
                 .align_y(Alignment::Center)
             };
-            let preview = container(Space::new(90, 54)).style(move |_: &Theme| container::Style {
+            let preview = container(sized_space(90, 54)).style(move |_: &Theme| container::Style {
                 background: Some(value.into()),
                 border: iced::Border { color: colors.border, width: 1.0, radius: 4.0.into() },
                 ..container::Style::default()

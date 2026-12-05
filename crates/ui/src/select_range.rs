@@ -16,7 +16,7 @@ use iced::advanced::widget::{tree, Id, Tree, Widget};
 use iced::advanced::{mouse, overlay, renderer, Clipboard, Shell};
 use iced::keyboard::key::{Code, Named, Physical};
 use iced::keyboard::{self, Key, Location, Modifiers};
-use iced::{event, Element, Event, Length, Rectangle, Size, Vector};
+use iced::{Element, Event, Length, Rectangle, Size, Vector};
 use std::sync::atomic::{AtomicU64, Ordering};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -101,17 +101,17 @@ struct Cursor<'a> {
 }
 
 impl Operation for Cursor<'_> {
-    fn container(&mut self, _id: Option<&Id>, _bounds: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
-        children(self);
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
     }
 
-    fn focusable(&mut self, state: &mut dyn Focusable, id: Option<&Id>) {
+    fn focusable(&mut self, id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
         if id == Some(self.id) {
             self.focused = state.is_focused();
         }
     }
 
-    fn text_input(&mut self, state: &mut dyn TextInput, id: Option<&Id>) {
+    fn text_input(&mut self, id: Option<&Id>, _bounds: Rectangle, state: &mut dyn TextInput) {
         if let (Some(at), true) = (self.move_to, id == Some(self.id)) {
             state.move_cursor_to(at);
         }
@@ -126,6 +126,7 @@ fn key_press(named: Named, code: Code, modifiers: Modifiers) -> Event {
         location: Location::Standard,
         modifiers,
         text: None,
+        repeat: false,
     })
 }
 
@@ -141,8 +142,8 @@ where
         self.content.as_widget().size_hint()
     }
 
-    fn layout(&self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
-        self.content.as_widget().layout(&mut tree.children[0], renderer, limits)
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
     }
 
     fn draw(
@@ -174,38 +175,42 @@ where
         tree.diff_children(std::slice::from_ref(&self.content));
     }
 
-    fn operate(&self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
-        self.content.as_widget().operate(&mut tree.children[0], layout, renderer, operation);
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
     }
 
-    fn on_event(
+    fn update(
         &mut self,
         tree: &mut Tree,
-        event: Event,
+        event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
-    ) -> event::Status {
+    ) {
         let state = tree.state.downcast_mut::<State>();
-        if let Event::Keyboard(keyboard::Event::ModifiersChanged(m)) = &event {
+        if let Event::Keyboard(keyboard::Event::ModifiersChanged(m)) = event {
             state.modifiers = *m;
         }
         if state.applied != self.generation {
             let mut probe = Cursor { id: &self.id, focused: false, move_to: None };
-            self.content.as_widget().operate(&mut tree.children[0], layout, renderer, &mut probe);
+            self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, &mut probe);
             // Focus arrives through a task after the first view; wait for it.
             if probe.focused {
                 state.applied = self.generation;
                 let restore = state.modifiers;
                 let (start, end) = self.range;
                 let mut select = Cursor { id: &self.id, focused: false, move_to: Some(start) };
-                self.content.as_widget().operate(&mut tree.children[0], layout, renderer, &mut select);
+                self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, &mut select);
+                // The fake events go through a scratch shell: their "captured"
+                // status must not leak to the real event.
+                let mut scratch_messages = Vec::new();
+                let mut scratch = Shell::new(&mut scratch_messages);
                 let mut feed = |event: Event| {
-                    let _ = self.content.as_widget_mut().on_event(
-                        &mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport,
+                    self.content.as_widget_mut().update(
+                        &mut tree.children[0], &event, layout, cursor, renderer, clipboard, &mut scratch, viewport,
                     );
                 };
                 if end > start {
@@ -215,11 +220,16 @@ where
                     }
                     feed(Event::Keyboard(keyboard::Event::ModifiersChanged(restore)));
                 }
+                for message in scratch_messages {
+                    shell.publish(message);
+                }
+                // The selection changed without a message: repaint.
+                shell.request_redraw();
             }
         }
-        self.content.as_widget_mut().on_event(
+        self.content.as_widget_mut().update(
             &mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport,
-        )
+        );
     }
 
     fn mouse_interaction(
@@ -236,11 +246,12 @@ where
     fn overlay<'b>(
         &'b mut self,
         tree: &'b mut Tree,
-        layout: Layout<'_>,
+        layout: Layout<'b>,
         renderer: &Renderer,
+        viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, translation)
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
     }
 }
 

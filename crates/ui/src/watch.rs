@@ -18,22 +18,21 @@ const MAX_DELAY: Duration = Duration::from_millis(1000);
 /// Yields a folder from `dirs` each time its contents changed (or watching it
 /// failed, e.g. because it was deleted). Changing `dirs` restarts the watch.
 pub fn folders(dirs: Vec<PathBuf>) -> Subscription<PathBuf> {
-    Subscription::run_with_id(
-        dirs.clone(),
+    Subscription::run_with(dirs, |dirs| {
+        let dirs = dirs.clone();
         iced::stream::channel(16, move |output| async move {
             std::thread::spawn(move || watch_loop(dirs, output));
             // The thread ends once this stream is dropped (channel closed).
             std::future::pending::<()>().await
-        }),
-    )
+        })
+    })
 }
 
 /// Yields the drive list each time it changes (a USB stick plugged in, a
 /// disk image mounted or ejected, ...). Polls once a second; the check is a
 /// single cheap system call.
 pub fn drives() -> Subscription<Vec<String>> {
-    Subscription::run_with_id(
-        "drives",
+    Subscription::run_with("drives", |_| {
         iced::stream::channel(4, move |mut output: mpsc::Sender<Vec<String>>| async move {
             std::thread::spawn(move || {
                 let mut last = rc_platform::roots();
@@ -47,8 +46,8 @@ pub fn drives() -> Subscription<Vec<String>> {
                 }
             });
             std::future::pending::<()>().await
-        }),
-    )
+        })
+    })
 }
 
 /// Watches `dir` (not its subfolders); `pick` maps a change to the index of

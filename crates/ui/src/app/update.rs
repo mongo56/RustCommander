@@ -7,8 +7,9 @@
 //! status line (a click opens the dialog).
 
 use super::*;
+use crate::theme::{hspace};
 use crate::update::{self as up, Check, Release};
-use iced::widget::{column, container, mouse_area, progress_bar, row, text, Space};
+use iced::widget::{column, container, mouse_area, progress_bar, row, text};
 use iced::{Element, Length};
 
 #[derive(Debug, Clone)]
@@ -348,7 +349,7 @@ impl App {
                 (
                     format!("Downloading RustCommander {}", release.version),
                     column![
-                        progress_bar(0.0..=1.0, fraction).height(Length::Fixed(6.0)).style(theme::progress),
+                        progress_bar(0.0..=1.0, fraction).girth(Length::Fixed(6.0)).style(theme::progress),
                         text(format!(
                             "{} of {}",
                             rc_core::format::size(*received),
@@ -365,7 +366,7 @@ impl App {
         let buttons = d.buttons();
         let focus = d.focus.unwrap_or(buttons.len() - 1);
         let last = buttons.len() - 1;
-        let mut bar = row![Space::with_width(Length::Fill)].spacing(8);
+        let mut bar = row![hspace(Length::Fill)].spacing(8);
         for (i, (label, _)) in buttons.into_iter().enumerate() {
             bar = bar.push(view::dialog_button(label, Message::Update(UpdateMsg::Button(i)), i == last, i == focus));
         }

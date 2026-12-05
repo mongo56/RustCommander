@@ -5,10 +5,11 @@
 use super::*;
 use crate::theme::filled;
 use iced::widget::text::{Span, Wrapping};
+use iced::widget::operation;
 use iced::widget::scrollable::{self, AbsoluteOffset, Direction, RelativeOffset};
 use iced::{Point, Size};
 use super::markdown;
-use iced::widget::{center, column, container, lazy, mouse_area, responsive, rich_text, row, text, Column, Space};
+use iced::widget::{center, column, container, lazy, mouse_area, responsive, rich_text, row, text, Column};
 use iced::{Alignment, ContentFit, Element, Font, Length};
 use rc_core::viewer::{self, Document, Hit, Mode, Part, Selection, COPY_LIMIT, HEX_WIDTH, WINDOW};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,12 +28,12 @@ pub(super) fn char_w() -> f32 {
         let sample = "0".repeat(N);
         let paragraph = iced::advanced::graphics::text::Paragraph::with_text(iced::advanced::Text {
             content: sample.as_str(),
-            bounds: Size::INFINITY,
+            bounds: Size::INFINITE,
             size: iced::Pixels(FONT_SIZE),
             line_height: iced::widget::text::LineHeight::Absolute(iced::Pixels(LINE_H)),
             font: Font::MONOSPACE,
-            horizontal_alignment: iced::alignment::Horizontal::Left,
-            vertical_alignment: iced::alignment::Vertical::Top,
+            align_x: iced::advanced::text::Alignment::Left,
+            align_y: iced::alignment::Vertical::Top,
             shaping: iced::widget::text::Shaping::Basic,
             wrapping: Wrapping::None,
         });
@@ -75,19 +76,19 @@ pub(super) fn is_image_name(path: &Path) -> bool {
     ::image::ImageFormat::from_path(path).is_ok()
 }
 
-fn image_scroll_id() -> scrollable::Id {
-    scrollable::Id::new("viewer-image")
+fn image_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("viewer-image")
 }
 
-fn markdown_scroll_id() -> scrollable::Id {
-    scrollable::Id::new("viewer-markdown")
+fn markdown_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("viewer-markdown")
 }
 
 /// Pixels Up/Down scroll the rendered Markdown by.
 const MD_STEP: f32 = 40.0;
 
-fn search_input_id() -> text_input::Id {
-    text_input::Id::new("viewer-search")
+fn search_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("viewer-search")
 }
 
 /// A match found in a large file: the window holding it, the match in
@@ -411,7 +412,7 @@ impl App {
                 if let Some(v) = self.screen.viewer_mut() {
                     v.note = Some((toggle_case(v), Tone::Info));
                     // The click took the focus from the find box: give it back.
-                    let focus = text_input::focus(search_input_id());
+                    let focus = operation::focus(search_input_id());
                     return if v.rendered { Task::batch([focus, self.viewer_md_locate()]) } else { focus };
                 }
             }
@@ -528,7 +529,7 @@ impl App {
         v.rendered = md.is_some();
         v.md = md;
         if v.rendered {
-            return scrollable::snap_to(markdown_scroll_id(), RelativeOffset::START);
+            return operation::snap_to(markdown_scroll_id(), RelativeOffset::START);
         }
         Task::none()
     }
@@ -559,7 +560,7 @@ impl App {
         let v = self.screen.viewer_mut()?;
         let ctrl = mods.control();
         let typed = ch.filter(|_| !ctrl && !mods.alt());
-        let by = |dy: f32| scrollable::scroll_by(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y: dy });
+        let by = |dy: f32| operation::scroll_by(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y: dy });
         Some(match (named, typed) {
             _ if ctrl && (ch == Some("c") || named == Some(Named::Insert)) => self.viewer_md_copy(),
             _ if ctrl && ch == Some("t") => {
@@ -587,8 +588,8 @@ impl App {
             (Some(Named::ArrowUp), _) => by(-MD_STEP),
             (Some(Named::PageDown), _) => by(page),
             (Some(Named::PageUp), _) => by(-page),
-            (Some(Named::Home), _) => scrollable::snap_to(markdown_scroll_id(), RelativeOffset::START),
-            (Some(Named::End), _) => scrollable::snap_to(markdown_scroll_id(), RelativeOffset::END),
+            (Some(Named::Home), _) => operation::snap_to(markdown_scroll_id(), RelativeOffset::START),
+            (Some(Named::End), _) => operation::snap_to(markdown_scroll_id(), RelativeOffset::END),
             (Some(Named::ArrowLeft | Named::ArrowRight), _) => Task::none(),
             _ => return None,
         })
@@ -630,7 +631,7 @@ impl App {
         if m.edge == 0.0 || !m.press.is_some_and(|p| p.dragged) {
             return Task::none();
         }
-        let by = scrollable::scroll_by(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y: m.edge });
+        let by = operation::scroll_by(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y: m.edge });
         Task::batch([by, md_edge_schedule(m)])
     }
 
@@ -671,7 +672,7 @@ impl App {
             return Task::none();
         };
         match markdown::scroll_target(at, markdown::hit_depth(&md.leaves, *hit)) {
-            Some(y) => scrollable::scroll_to(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y }),
+            Some(y) => operation::scroll_to(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y }),
             None => Task::none(),
         }
     }
@@ -731,7 +732,7 @@ impl App {
         match target {
             Some((k, y)) => {
                 v.mds.jumped = Some((k, y));
-                scrollable::scroll_to(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y })
+                operation::scroll_to(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y })
             }
             None => Task::none(),
         }
@@ -1028,7 +1029,7 @@ impl App {
             // The scrollable clamps, and reports the offset it ends up at
             // through `ViewerMsg::Panned`.
             let by = AbsoluteOffset { x: last.x - mouse.x, y: last.y - mouse.y };
-            return scrollable::scroll_by(image_scroll_id(), by);
+            return operation::scroll_by(image_scroll_id(), by);
         }
         match v.pointer {
             Some(p) => v.origin = Point::new(mouse.x - p.x, mouse.y - p.y),
@@ -1270,7 +1271,7 @@ impl App {
             x: zoom_offset(w as f32, view.width, old, new, offset.x, p.x),
             y: zoom_offset(h as f32, view.height, old, new, offset.y, p.y),
         };
-        scrollable::scroll_to(image_scroll_id(), v.offset)
+        operation::scroll_to(image_scroll_id(), v.offset)
     }
 
     /// Size of the area between the header and the footer / find box.
@@ -1352,7 +1353,7 @@ impl App {
         }
         if ctrl && ch.as_deref() == Some("f") {
             v.search = Some(v.query.clone());
-            return Task::batch([text_input::focus(search_input_id()), text_input::select_all(search_input_id())]);
+            return Task::batch([operation::focus(search_input_id()), operation::select_all(search_input_id())]);
         }
         let typed = ch.filter(|_| !ctrl && !mods.alt());
         if let Some(task) = self.viewer_image_key(named, typed.as_deref()) {
@@ -1400,7 +1401,7 @@ impl App {
             (_, Some("c")) => v.note = Some((toggle_case(v), Tone::Info)),
             (Some(Named::F7), _) | (_, Some("f" | "/")) => {
                 v.search = Some(v.query.clone());
-                return Task::batch([text_input::focus(search_input_id()), text_input::select_all(search_input_id())]);
+                return Task::batch([operation::focus(search_input_id()), operation::select_all(search_input_id())]);
             }
             (Some(Named::F3), _) => return self.viewer_find(!mods.shift()),
             _ => {}
@@ -1451,7 +1452,7 @@ impl App {
         let Some(v) = self.screen.viewer_mut() else { return Task::none() };
         if v.query.is_empty() {
             v.search = Some(String::new());
-            return text_input::focus(search_input_id());
+            return operation::focus(search_input_id());
         }
         if v.rendered && v.md.is_some() {
             return self.viewer_md_find(forward);
@@ -1599,7 +1600,7 @@ impl App {
         let header = container(
             row![
                 text(name).size(14).wrapping(Wrapping::None),
-                Space::with_width(Length::Fill),
+                crate::theme::hspace(Length::Fill),
                 text(info.join("   ")).size(12).color(theme::c().muted).wrapping(Wrapping::None),
             ]
             .spacing(16)
@@ -1652,7 +1653,7 @@ impl App {
                             .padding(5)
                             .size(13)
                             .style(theme::input),
-                        iced::widget::checkbox("Match case", v.case)
+                        iced::widget::checkbox(v.case).label("Match case")
                             .on_toggle(|_| Message::Viewer(ViewerMsg::ToggleCase))
                             .size(14)
                             .text_size(12),
@@ -1824,7 +1825,7 @@ impl App {
 /// or find matches change, not on every redraw; the sidebar's when its
 /// current entry does.
 fn markdown_body(v: &Viewer, toc: bool) -> Element<'_, Message> {
-    let Some(md) = &v.md else { return Space::new(Length::Fill, Length::Fill).into() };
+    let Some(md) = &v.md else { return crate::theme::sized_space(Length::Fill, Length::Fill).into() };
     let m = &v.mds;
     // Rebuilt only when what it shows changes: not on pointer moves.
     let sel = m.sel.map(|(a, b)| (a.min(b), a.max(b))).filter(|(a, b)| a != b);
