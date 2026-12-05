@@ -10,13 +10,13 @@ rc-core.workspace = true
 rc-platform.workspace = true
 iced.workspace = true
 image = "0.24"
-png = "0.17"
+png = "0.18"
 chrono.workspace = true
 raw-window-handle = "0.6"
-notify = "8"
+notify = "9"
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
-toml_edit = "0.22"
+toml = "1"
+toml_edit = "0.25"
 unicode-segmentation = "1"
 # Update check (GitHub releases API) and download; rustls with the ring
 # provider like the FTPS code, webpki roots.
@@ -34,7 +34,7 @@ regex = "1"
 
 [target.'cfg(windows)'.dependencies]
 # SetDllDirectoryW for the built-in terminal (same version as alacritty_terminal's).
-windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Console", "Win32_System_LibraryLoader"] }
 
 [build-dependencies]
-png = "0.17"
+png = "0.18"

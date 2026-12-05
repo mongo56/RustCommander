@@ -1938,7 +1938,7 @@ mod tests {
         let data = encode_png(&pixels, 7, 5).unwrap();
         let decoder = png::Decoder::new(std::io::Cursor::new(data));
         let mut reader = decoder.read_info().unwrap();
-        let mut out = vec![0; reader.output_buffer_size()];
+        let mut out = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut out).unwrap();
         assert_eq!((info.width, info.height), (7, 5));
         assert_eq!(&out[..info.buffer_size()], &pixels[..]);

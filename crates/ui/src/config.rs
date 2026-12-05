@@ -381,18 +381,18 @@ pub fn apply(text: &str, edits: &[Edit]) -> Result<String, String> {
     /// template), not at the end where it would take the comments that
     /// close the file (the template's commented-out colours).
     fn add_table_first(doc: &mut DocumentMut, name: &str) {
-        fn shift(item: &mut Item, from: usize) {
+        fn shift(item: &mut Item, from: isize) {
             match item {
                 Item::Table(t) => {
                     if let Some(p) = t.position().filter(|p| *p >= from) {
-                        t.set_position(p + 1);
+                        t.set_position(Some(p + 1));
                     }
                     t.iter_mut().for_each(|(_, item)| shift(item, from));
                 }
                 Item::ArrayOfTables(a) => {
                     for t in a.iter_mut() {
                         if let Some(p) = t.position().filter(|p| *p >= from) {
-                            t.set_position(p + 1);
+                            t.set_position(Some(p + 1));
                         }
                         t.iter_mut().for_each(|(_, item)| shift(item, from));
                     }
@@ -400,7 +400,7 @@ pub fn apply(text: &str, edits: &[Edit]) -> Result<String, String> {
                 _ => {}
             }
         }
-        fn first(item: &Item) -> Option<usize> {
+        fn first(item: &Item) -> Option<isize> {
             match item {
                 Item::Table(t) => t.position(),
                 Item::ArrayOfTables(a) => a.iter().filter_map(|t| t.position()).min(),
@@ -412,7 +412,7 @@ pub fn apply(text: &str, edits: &[Edit]) -> Result<String, String> {
 ");
         if let Some(from) = doc.iter().filter_map(|(_, item)| first(item)).min() {
             doc.iter_mut().for_each(|(_, item)| shift(item, from));
-            table.set_position(from);
+            table.set_position(Some(from));
         }
         doc.insert(name, Item::Table(table));
     }

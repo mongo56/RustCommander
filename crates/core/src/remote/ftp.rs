@@ -163,6 +163,9 @@ fn tls_connector(login: &Login) -> io::Result<(RustlsConnector, Arc<PinningVerif
     for cert in TEST_ROOTS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         let _ = roots.add(cert.clone());
     }
+    // Deprecated in rustls 0.23.48 only because ring has no post-quantum key exchange; the
+    // aws-lc-rs provider would need a C/cmake toolchain, so stay on ring for now.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let webpki = if roots.is_empty() {
         None
