@@ -210,7 +210,8 @@ fn thumb_color(active: bool) -> Color {
 
 /// `content` in a vertical `scrollable` with the thin scrollbar.
 pub fn thin<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Scrollable<'a, Message> {
-    Scrollable::new(content).direction(Direction::Vertical(bar())).style(style)
+    // In a layer of its own, so the software renderer redraws a scroll in one piece.
+    Scrollable::new(crate::scroll_layer::scrolled(content.into())).direction(Direction::Vertical(bar())).style(style)
 }
 
 /// The thin scrollbar of an iced `scrollable` (both ways for [`Direction::Both`]).

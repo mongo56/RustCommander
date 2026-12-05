@@ -425,7 +425,7 @@ impl App {
 
 /// `content` scrolling vertically.
 fn scrolled(content: Element<'_, Message>) -> Element<'_, Message> {
-    scrollable::Scrollable::new(content)
+    scrollable::Scrollable::new(crate::scroll_layer::scrolled(content))
         .direction(Direction::Vertical(scrollbar::bar()))
         .style(scrollbar::style)
         .auto_scroll(true)
