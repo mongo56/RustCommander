@@ -279,8 +279,8 @@ mod sftp_server {
     use russh::{Channel, ChannelId};
     use russh_sftp::extensions::{self, Statvfs};
     use russh_sftp::protocol::{
-        Attrs, Data, ExtendedReply, File as SftpFile, FileAttributes, Handle, Name, OpenFlags, Packet, Status, StatusCode,
-        Version,
+        Attrs, Data, ExtendedReply, File as SftpFile, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, Status,
+        StatusCode, Version,
     };
     use std::collections::HashMap;
     use std::fs::{self, File};
@@ -370,12 +370,12 @@ mod sftp_server {
     /// Serves `root` as `/`.
     struct Sftp {
         root: PathBuf,
-        files: HashMap<String, File>,
+        files: HashMap<SftpHandle, File>,
         /// With [`IGNORE_OFFSET`]: per open file, the offset of its first read
         /// or write, taken off all of them.
-        skew: HashMap<String, u64>,
+        skew: HashMap<SftpHandle, u64>,
         /// Open folders: Some(path) until read once.
-        dirs: HashMap<String, Option<String>>,
+        dirs: HashMap<SftpHandle, Option<String>>,
         next: u32,
     }
 
@@ -406,14 +406,14 @@ mod sftp_server {
             out
         }
 
-        fn handle(&mut self) -> String {
+        fn handle(&mut self) -> SftpHandle {
             self.next += 1;
-            format!("h{}", self.next)
+            format!("h{}", self.next).into()
         }
 
         /// Where a read or write at `offset` of `handle` really goes (see
         /// [`IGNORE_OFFSET`]); fails at [`FAIL_AT`].
-        fn position(&mut self, handle: &str, offset: u64) -> Result<u64, StatusCode> {
+        fn position(&mut self, handle: &SftpHandle, offset: u64) -> Result<u64, StatusCode> {
             let fail_at = fs::read_to_string(self.root.join(FAIL_AT)).ok().and_then(|t| t.trim().parse::<u64>().ok());
             if fail_at.is_some_and(|at| offset >= at) {
                 return Err(StatusCode::Failure);
@@ -421,7 +421,7 @@ mod sftp_server {
             if !self.root.join(IGNORE_OFFSET).exists() {
                 return Ok(offset);
             }
-            let skew = *self.skew.entry(handle.to_owned()).or_insert(offset);
+            let skew = *self.skew.entry(handle.clone()).or_insert(offset);
             Ok(offset.saturating_sub(skew))
         }
     }
@@ -477,7 +477,7 @@ mod sftp_server {
             Ok(Handle { id, handle })
         }
 
-        async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
+        async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
             let Some(path) = self.dirs.get_mut(&handle).and_then(Option::take) else { return Err(StatusCode::Eof) };
             let mut files = Vec::new();
             for item in fs::read_dir(self.disk(&path)).map_err(code)?.flatten() {
@@ -501,7 +501,7 @@ mod sftp_server {
             Ok(Handle { id, handle })
         }
 
-        async fn read(&mut self, id: u32, handle: String, offset: u64, len: u32) -> Result<Data, Self::Error> {
+        async fn read(&mut self, id: u32, handle: SftpHandle, offset: u64, len: u32) -> Result<Data, Self::Error> {
             let offset = self.position(&handle, offset)?;
             let file = self.files.get_mut(&handle).ok_or(StatusCode::Failure)?;
             file.seek(SeekFrom::Start(offset)).map_err(code)?;
@@ -514,7 +514,7 @@ mod sftp_server {
             Ok(Data { id, data })
         }
 
-        async fn write(&mut self, id: u32, handle: String, offset: u64, data: Vec<u8>) -> Result<Status, Self::Error> {
+        async fn write(&mut self, id: u32, handle: SftpHandle, offset: u64, data: Vec<u8>) -> Result<Status, Self::Error> {
             let offset = self.position(&handle, offset)?;
             let file = self.files.get_mut(&handle).ok_or(StatusCode::Failure)?;
             file.seek(SeekFrom::Start(offset)).map_err(code)?;
@@ -522,7 +522,7 @@ mod sftp_server {
             Ok(status(id))
         }
 
-        async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+        async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
             self.files.remove(&handle);
             self.skew.remove(&handle);
             self.dirs.remove(&handle);
