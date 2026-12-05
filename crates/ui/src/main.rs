@@ -123,6 +123,12 @@ fn main() -> iced::Result {
             min_size: Some(iced::Size::new(640.0, 400.0)),
             icon: icon::window_icon(),
             visible: !hidden,
+            // Windows 11: round the corners explicitly (the system default does for normal windows).
+            #[cfg(windows)]
+            platform_specific: iced::window::settings::platform::PlatformSpecific {
+                corner_preference: iced::window::settings::platform::CornerPreference::Round,
+                ..Default::default()
+            },
             // Closing goes through the app so it can save the session.
             exit_on_close_request: false,
             ..Default::default()
