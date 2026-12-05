@@ -38,3 +38,8 @@ windows-sys = { version = "0.101", features = ["Win32_System_Console", "Win32_Sy
 
 [build-dependencies]
 png = "0.18"
+
+[dev-dependencies]
+# The `md_frame_cost` timing test draws like iced's software renderer does.
+iced_tiny_skia = "0.14"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }

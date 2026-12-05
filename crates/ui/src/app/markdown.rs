@@ -7,11 +7,14 @@ use super::md_text::MdText;
 use super::viewer::ViewerMsg;
 use super::Message;
 use crate::theme::{self, filled, hspace, sized_space, vspace, Colors};
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::widget::{self, tree, Tree, Widget};
+use iced::advanced::{overlay, renderer, Clipboard, Shell};
 use iced::alignment::Horizontal;
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::text::{LineHeight, Span, Wrapping};
 use iced::widget::{column, container, mouse_area, row, stack, text, Column, Row};
-use iced::{Border, Element, Font, Length, Padding};
+use iced::{Border, Element, Font, Length, Padding, Rectangle};
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
@@ -972,7 +975,7 @@ pub(super) fn toc_view(toc: &[TocEntry], current: Option<usize>, open: bool) -> 
     }))
     .spacing(1)
     .padding(Padding { top: 0.0, right: 10.0, bottom: 8.0, left: 6.0 });
-    let list = scrollable(entries)
+    let list = scrollable(scrolled(entries.into()))
         .direction(scrollable::Direction::Vertical(crate::scrollbar::bar()))
         .style(crate::scrollbar::style)
         .height(Length::Fill);
@@ -1018,6 +1021,124 @@ struct Ctx<'a> {
     c: Colors,
     marks: Marks<'a>,
     next: Cell<usize>,
+}
+
+/// The content of a scrollable (the document, the contents sidebar), drawn in a layer
+/// of its own whose bounds change by a hair whenever the scroll offset does.
+///
+/// For the software renderer: iced's tiny-skia compositor redraws only the
+/// damage, diffed item by item within a layer that keeps its bounds. A
+/// scroll moves every item, and the many small rectangles that diff gives
+/// (20 to 30 per frame) were each drawn by going over all layers again, a
+/// full-window clip mask per layer and per text crossing the rectangle's
+/// edge: 70+ ms a frame for a long document. A layer whose bounds changed is
+/// damaged whole instead, one rectangle. The layer is the visible part of
+/// the scrollable as before, at most 0.01 pixel shorter at the bottom (the
+/// clip mask isn't anti-aliased, so that's never a pixel), and the stacks in
+/// the document get it as their viewport too. Nothing changes for events,
+/// layout or the widget tree.
+pub(super) fn scrolled(content: Element<'_, Message>) -> Element<'_, Message> {
+    Element::new(Scrolled { content })
+}
+
+struct Scrolled<'a> {
+    content: Element<'a, Message>,
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Scrolled<'_> {
+    fn size(&self) -> iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> iced::Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        // The scroll offset (the viewport is in content coordinates), spread over 0..0.01.
+        let offset = viewport.y - layout.bounds().y;
+        let trim = ((offset * 0.618_034).rem_euclid(1.0) * 0.01).min(viewport.height);
+        let bounds = Rectangle { height: viewport.height - trim, ..*viewport };
+        renderer.with_layer(bounds, |renderer| {
+            self.content.as_widget().draw(tree, renderer, theme, style, layout, cursor, &bounds);
+        });
+    }
+
+    fn tag(&self) -> tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        self.content.as_widget_mut().operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::mouse::Interaction {
+        self.content.as_widget().mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: iced::Vector,
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(tree, layout, renderer, viewport, translation)
+    }
 }
 
 /// The blocks in a centred reading column.
@@ -1792,5 +1913,140 @@ mod tests {
         assert_eq!(toc_jump(&at, 3), Some(1400.0));
         assert_eq!(toc_jump(&at, 4), None);
         assert!(at.fits(800.2, 2000.0) && !at.fits(700.0, 2000.0) && !at.fits(800.0, 2100.0));
+    }
+
+    /// Times frames of a large rendered document with the software
+    /// (tiny-skia) renderer, headless, drawn the way iced's compositor
+    /// presents them: only the damage against the previous frame. Each
+    /// frame is a wheel step (scrolling) or, with `MD_HOVER`, a pointer
+    /// move. Run with
+    /// `cargo test -p rustcommander --release md_frame_cost -- --ignored --nocapture`;
+    /// `MD_FILE` (a .md file to use instead of the sample), `MD_SCALE`
+    /// (scale factor) and `MD_STEP` (wheel pixels) change the setup;
+    /// `MD_BEFORE` leaves `scrolled` out. The image hash printed at the end
+    /// is the same with and without it.
+    #[test]
+    #[ignore]
+    fn md_frame_cost() {
+        use crate::scrollbar;
+        use iced::advanced::graphics::{damage, Viewport};
+        use iced::advanced::renderer::{Headless, Renderer as _};
+        use iced::advanced::widget::Tree;
+        use iced::advanced::{clipboard, layout, mouse, renderer, Layout, Shell};
+        use iced::widget::{lazy, scrollable};
+        use iced::{Pixels, Point, Rectangle, Size, Theme};
+        use std::time::Instant;
+        let env = |k: &str| std::env::var(k).ok();
+        let sample = include_str!("../../../../docs/markdown-sample.md");
+        let src =
+            env("MD_FILE").and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_else(|| sample.repeat(6));
+        let doc = parse_doc(&src);
+        let scale: f32 = env("MD_SCALE").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+        let step: f32 = env("MD_STEP").and_then(|s| s.parse().ok()).unwrap_or(120.0);
+        let hover = env("MD_HOVER").is_some();
+        let before = env("MD_BEFORE").is_some();
+        let size = Size::new(1600.0, 1000.0);
+        let mut r = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Font::DEFAULT,
+            Pixels(14.0),
+            Some("tiny-skia"),
+        ))
+        .expect("tiny-skia renderer");
+        let (theme, style) = (Theme::Dark, renderer::Style { text_color: iced::Color::WHITE });
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        // As `viewer::markdown_body` builds it.
+        let doc = &doc;
+        let build = || -> Element<'_, Message> {
+            let marks = Marks { select: true, ..Marks::default() };
+            let doc_el: Element<'_, Message> = lazy(0u8, move |_| view(&doc.blocks, marks)).into();
+            let doc_el = if before { doc_el } else { scrolled(doc_el) };
+            let body = scrollable::Scrollable::new(doc_el)
+                .direction(scrollable::Direction::Vertical(scrollbar::bar()))
+                .style(scrollbar::style)
+                .width(Length::Fill)
+                .height(Length::Fill);
+            let side = lazy(1u8, move |_| toc_view(&doc.toc, Some(0), true));
+            container(row![side, body]).style(filled(theme::c().panel)).into()
+        };
+        let t = Instant::now();
+        drop(view(&doc.blocks, Marks::default()));
+        println!("{} lines, {} leaves: view() {:.2} ms", src.lines().count(), doc.leaves.len(), ms(t));
+        let mut el = build();
+        let mut tree = Tree::new(&el);
+        let limits = layout::Limits::new(Size::ZERO, size);
+        let t = Instant::now();
+        let mut node = el.as_widget_mut().layout(&mut tree, &r, &limits);
+        println!("first layout {:.2} ms", ms(t));
+
+        let (w, h) = ((size.width * scale) as u32, (size.height * scale) as u32);
+        let viewport = Viewport::with_physical_size(Size::new(w, h), scale);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut mask = tiny_skia::Mask::new(w, h).expect("mask");
+        let mut previous: Option<Vec<iced_tiny_skia::Layer>> = None;
+        let (mut tl, mut tr, mut worst, mut rects, mut layers) = (0.0, 0.0, 0.0f64, 0, 0);
+        let frames = 60;
+        let mut messages = Vec::new();
+        for k in 0..frames {
+            let cursor = mouse::Cursor::Available(if hover {
+                Point::new(600.0 + (k % 7) as f32 * 40.0, 40.0 + k as f32 * 15.0)
+            } else {
+                Point::new(800.0, 500.0)
+            });
+            let event = if hover {
+                iced::Event::Mouse(mouse::Event::CursorMoved { position: cursor.position().unwrap_or_default() })
+            } else {
+                iced::Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -step } })
+            };
+            let all = Rectangle::with_size(size);
+            let mut shell = Shell::new(&mut messages);
+            let at = Layout::new(&node);
+            el.as_widget_mut().update(&mut tree, &event, at, cursor, &r, &mut clipboard::Null, &mut shell, &all);
+            // A message (`MdScrolled`, `Pointer`, ...) runs `view` and lays it out again.
+            let t = Instant::now();
+            el = build();
+            tree.diff(&el);
+            node = el.as_widget_mut().layout(&mut tree, &r, &limits);
+            tl += ms(t);
+            let t = Instant::now();
+            r.reset(all);
+            el.as_widget().draw(&tree, &mut r, &theme, &style, Layout::new(&node), cursor, &all);
+            let iced::Renderer::Secondary(ts) = &mut r else { panic!("not tiny-skia") };
+            // What `iced_tiny_skia::window::compositor::present` does.
+            let now = ts.layers().to_vec();
+            let found = match &previous {
+                Some(before) => damage::diff(before, &now, |l| vec![l.bounds], iced_tiny_skia::Layer::damage),
+                None => vec![all],
+            };
+            let found = damage::group(found, all);
+            rects += found.len();
+            layers = layers.max(now.len());
+            if !found.is_empty() {
+                let mut pixmap = tiny_skia::PixmapMut::from_bytes(&mut pixels, w, h).expect("pixmap");
+                ts.draw(&mut pixmap, &mut mask, &viewport, &found, iced::Color::BLACK);
+            }
+            previous = Some(now);
+            let spent = ms(t);
+            if k > 0 {
+                tr += spent;
+                worst = worst.max(spent);
+            }
+        }
+        // The frames drawn by damage end as a full redraw of the last one does.
+        let iced::Renderer::Secondary(ts) = &mut r else { panic!("not tiny-skia") };
+        let mut full = vec![0u8; pixels.len()];
+        let mut pixmap = tiny_skia::PixmapMut::from_bytes(&mut full, w, h).expect("pixmap");
+        ts.draw(&mut pixmap, &mut mask, &viewport, &[Rectangle::with_size(size)], iced::Color::BLACK);
+        let differ = pixels.chunks(4).zip(full.chunks(4)).filter(|(a, b)| a != b).count();
+        let hash = full.iter().fold(0u64, |h, &b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
+        println!("last frame: {differ} pixels differ from a full redraw; image hash {hash:x}");
+        let n = f64::from(frames);
+        println!(
+            "{}: per frame: rebuild+layout {:.2} ms, draw+raster {:.2} ms (worst {worst:.2}), \
+             {:.1} damage rects, max {layers} layers",
+            if hover { "pointer moves" } else { "wheel steps" },
+            tl / n,
+            tr / (n - 1.0),
+            rects as f64 / n,
+        );
     }
 }

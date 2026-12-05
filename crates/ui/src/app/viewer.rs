@@ -1918,7 +1918,7 @@ fn markdown_body(v: &Viewer, toc: bool) -> Element<'_, Message> {
     let hover = markdown::copy_hover(&md.copyable, m.hover);
     let key = (v.seq, Arc::as_ptr(md) as usize, markdown::theme_key(), sel, m.generation, m.hit, hover, m.copied);
     let marks = markdown::Marks { sel, select: true, hits: &m.hits, current: m.hit, hover, copied: m.copied };
-    let body = scrollable::Scrollable::new(lazy(key, move |_| markdown::view(&md.blocks, marks)))
+    let body = scrollable::Scrollable::new(markdown::scrolled(lazy(key, move |_| markdown::view(&md.blocks, marks)).into()))
         .id(markdown_scroll_id())
         .direction(Direction::Vertical(scrollbar::bar()))
         .style(scrollbar::style)
