@@ -23,6 +23,8 @@ pub(super) struct Bench {
     pub frames: usize,
     /// Most layers in a frame.
     pub layers: usize,
+    /// Time of the last frame's rasterising (ms), part of what `frame` returns.
+    pub raster: f64,
 }
 
 pub(super) fn ms(t: Instant) -> f64 {
@@ -45,6 +47,7 @@ impl Bench {
             rects: 0,
             frames: 0,
             layers: 0,
+            raster: 0.0,
         }
     }
 
@@ -70,11 +73,13 @@ impl Bench {
         self.rects += found.len();
         self.frames += 1;
         self.layers = self.layers.max(now.len());
+        let r = Instant::now();
         if !found.is_empty() {
             let (w, h) = (self.viewport.physical_width(), self.viewport.physical_height());
             let mut pixmap = tiny_skia::PixmapMut::from_bytes(&mut self.pixels, w, h).expect("pixmap");
             ts.draw(&mut pixmap, &mut self.mask, &self.viewport, &found, iced::Color::BLACK);
         }
+        self.raster = ms(r);
         self.previous = Some(now);
         ms(t)
     }

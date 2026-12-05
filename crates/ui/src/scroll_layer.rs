@@ -24,13 +24,25 @@ use iced::{Element, Length, Rectangle};
 
 /// `content` of a `scrollable`: the offset is where the viewport is in it.
 pub fn scrolled<'a, Message: 'a>(content: Element<'a, Message>) -> Element<'a, Message> {
-    Element::new(Layered { content, offset: None })
+    Element::new(Layered { content, offset: None, whole: false })
 }
 
 /// `content` scrolled by itself (a virtual list), at `offset` (any unit,
 /// e.g. rows): give it a viewport such as a clipping container's.
 pub fn shifted<'a, Message: 'a>(content: Element<'a, Message>, offset: f32) -> Element<'a, Message> {
-    Element::new(Layered { content, offset: Some(offset) })
+    Element::new(Layered { content, offset: Some(offset), whole: false })
+}
+
+/// `content` filling its viewport (a whole screen), redrawn in one piece
+/// whenever `key` changes (e.g. the page shown). Its layer covers the
+/// viewport and reaches as far above and left of the window's origin, so
+/// the damage of a changed layer, the first rectangle the compositor
+/// groups by distance from the origin, swallows all the other damage of
+/// the frame. Without it a page switch in Settings was 50 to 200
+/// rectangles, each costing a few ms. The layer clips nothing inside the
+/// window, so the content must stay within its viewport.
+pub fn keyed<'a, Message: 'a>(content: Element<'a, Message>, key: f32) -> Element<'a, Message> {
+    Element::new(Layered { content, offset: Some(key), whole: true })
 }
 
 /// Height taken off the bottom of the layer at `offset`: different for
@@ -42,6 +54,8 @@ fn trim(offset: f32) -> f32 {
 struct Layered<'a, Message> {
     content: Element<'a, Message>,
     offset: Option<f32>,
+    /// `keyed`: the layer is centred on the origin.
+    whole: bool,
 }
 
 impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Layered<'_, Message> {
@@ -70,6 +84,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Layered<'_, Messa
         use iced::advanced::Renderer as _;
         // In a scrollable the viewport is in content coordinates.
         let offset = self.offset.unwrap_or(viewport.y - layout.bounds().y);
+        if self.whole {
+            let (right, bottom) = (viewport.x + viewport.width, viewport.y + viewport.height);
+            let t = trim(offset);
+            let layer = Rectangle { x: -right, y: -bottom - t, width: 2.0 * right, height: 2.0 * bottom + t };
+            renderer.with_layer(layer, |renderer| {
+                self.content.as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
+            });
+            return;
+        }
         let bounds = Rectangle { height: viewport.height - trim(offset).min(viewport.height), ..*viewport };
         renderer.with_layer(bounds, |renderer| {
             self.content.as_widget().draw(tree, renderer, theme, style, layout, cursor, &bounds);

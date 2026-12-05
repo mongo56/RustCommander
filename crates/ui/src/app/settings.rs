@@ -1153,7 +1153,9 @@ impl App {
     }
 
     pub(super) fn settings_view<'a>(&'a self, s: &'a Settings) -> Element<'a, Message> {
-        responsive(move |size| self.settings_build(s, size.width)).into()
+        // The software renderer redraws a page switch in one piece, not in 50 to 200 damage
+        // rectangles of about 5 ms each (see `scroll_layer::keyed`).
+        crate::scroll_layer::keyed(responsive(move |size| self.settings_build(s, size.width)).into(), s.page.index() as f32)
     }
 
     fn settings_build<'a>(&'a self, s: &'a Settings, width: f32) -> Element<'a, Message> {
@@ -1797,6 +1799,68 @@ fn off_thread<T: Send + 'static>(work: fn() -> T, done: fn(T) -> Message) -> Tas
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Times switching Settings pages (a click on a page tab), the whole window drawn with the
+    /// software renderer as in `markdown::tests::md_frame_cost`: per switch, `update`, `view`,
+    /// layout and the first (full) frame of the new page. Run with
+    /// `cargo test -p rustcommander [--release] settings_page_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn settings_page_cost() {
+        use super::super::frame_bench::{ms, Bench};
+        use iced::advanced::mouse;
+        use iced::advanced::widget::Tree;
+        use iced::{Point, Size};
+        use std::time::Instant;
+        let root = std::env::temp_dir().join("rc-settings-bench");
+        // Settings from an empty folder, never the user's.
+        std::env::set_var("APPDATA", root.join("appdata"));
+        crate::app::load_fonts();
+        let (mut app, _) = App::new(None);
+        let size = Size::new(1600.0, 1000.0);
+        (app.window_width, app.window_height) = (size.width, size.height);
+        let _ = app.open_settings();
+        let mut bench = Bench::new(size, 1.0, iced::Font::with_name("Segoe UI"));
+        let limits = bench.limits();
+        let cursor = mouse::Cursor::Available(Point::new(300.0, 30.0));
+        let mut tree = None;
+        let mut frame = |app: &mut App, bench: &mut Bench| {
+            let t = Instant::now();
+            let mut el = app.view();
+            let viewed = ms(t);
+            let t = Instant::now();
+            let tree = tree.get_or_insert_with(|| Tree::new(&el));
+            tree.diff(&el);
+            let node = el.as_widget_mut().layout(tree, &bench.r, &limits);
+            let laid = ms(t);
+            let drawn = bench.frame(&el, tree, &node, cursor);
+            (viewed, laid, drawn)
+        };
+        frame(&mut app, &mut bench);
+        let pages = [Page::Keys, Page::Colors, Page::General];
+        for round in 0..3 {
+            for page in pages {
+                let t = Instant::now();
+                let _ = app.update(Message::Settings(SettingsMsg::Page(page)));
+                let updated = ms(t);
+                let rects = bench.rects;
+                let (viewed, laid, drawn) = frame(&mut app, &mut bench);
+                let (rects, raster) = (bench.rects - rects, bench.raster);
+                // A second frame, as after a hover or the scroll snap.
+                let (v2, l2, d2) = frame(&mut app, &mut bench);
+                println!(
+                    "round {round} {:>12}: update {updated:6.2} view {viewed:5.2} layout {laid:5.2} draw {drawn:7.2} \
+                     (raster {raster:7.2}, {rects} damage rects) = {:7.2} ms; next frame {:5.2} ms",
+                    page.title(),
+                    updated + viewed + laid + drawn,
+                    v2 + l2 + d2,
+                );
+            }
+        }
+        bench.check();
+        drop(app);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn elide_right_cuts_with_ellipsis() {
