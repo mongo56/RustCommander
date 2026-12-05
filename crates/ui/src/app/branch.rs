@@ -106,7 +106,7 @@ impl App {
                 if panel.path != root || panel.results().is_some() {
                     return Task::none();
                 }
-                let rows = self.page_rows();
+                let rows = self.panel_rows(side);
                 self.nav[side] = None;
                 let count = b.hits.len();
                 let panel = self.panel_mut(side);

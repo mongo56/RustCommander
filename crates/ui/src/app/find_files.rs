@@ -345,7 +345,6 @@ impl App {
 
     /// Puts all hits into the tool's panel (TC's "feed to listbox").
     fn find_feed(&mut self) -> Task<Message> {
-        let rows = self.page_rows();
         let Some(f) = self.screen.find_mut() else { return Task::none() };
         let Some((root, label)) = f.searched.clone().filter(|_| !f.results.is_empty()) else {
             f.error = Some("Nothing to feed to the panel".into());
@@ -359,6 +358,7 @@ impl App {
         self.close_find();
         self.focus_panel(side);
         self.nav[side] = None;
+        let rows = self.panel_rows(side);
         let panel = self.panel_mut(side);
         // The cursor goes to the hit that was under it in the list.
         panel.show_results(root, label, hits);

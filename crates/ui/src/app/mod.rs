@@ -1390,7 +1390,7 @@ impl App {
                 }
             }
             Message::Wheel(side, lines) => {
-                let rows = self.page_rows();
+                let rows = self.panel_rows(side);
                 // Three lines a notch in the list, one row of thumbnails.
                 let step = if self.panel(side).thumbnails { -lines } else { -lines * 3.0 };
                 // Keep the fraction, but drop it when the direction flips.
@@ -2024,7 +2024,7 @@ impl App {
         if self.tree_focused() && hotlist_tree::takes_focus(cmd) {
             self.tree.focused = false;
         }
-        let rows = self.page_rows();
+        let rows = self.panel_rows(self.active);
         let page = rows.saturating_sub(1).max(1) as isize;
         let active = self.active;
         let other = 1 - active;
@@ -2543,7 +2543,7 @@ impl App {
 
     /// Sets the active panel's quick filter and keeps the cursor in view.
     fn set_filter(&mut self, filter: String) -> Task<Message> {
-        let rows = self.page_rows();
+        let rows = self.panel_rows(self.active);
         let panel = self.panel_mut(self.active);
         panel.set_filter(&filter);
         panel.ensure_visible(rows);
@@ -2551,7 +2551,7 @@ impl App {
     }
 
     fn jump_to(&mut self, side: usize, index: usize) {
-        let rows = self.page_rows();
+        let rows = self.panel_rows(side);
         let panel = self.panel_mut(side);
         panel.set_cursor(index);
         panel.ensure_visible(rows);
@@ -3034,7 +3034,7 @@ impl App {
         if sweep.edge != 0.0 {
             return self.sweep_schedule();
         }
-        let (rows, row_h) = (self.page_rows(), self.row_h());
+        let (rows, row_h) = (self.panel_rows(side), self.row_h());
         let panel = self.panel(side);
         if panel.thumbnails || panel.entries.is_empty() {
             return Task::none();
@@ -3071,7 +3071,7 @@ impl App {
         let Some(last) = panel.entries.len().checked_sub(1) else { return Task::none() };
         let index = if edge < 0.0 { panel.cursor.saturating_sub(step) } else { (panel.cursor + step).min(last) };
         self.sweep_to(side, index);
-        let rows = self.page_rows();
+        let rows = self.panel_rows(side);
         self.panel_mut(side).ensure_visible(rows);
         self.sweep_schedule()
     }
@@ -4146,8 +4146,8 @@ impl App {
     }
 
     fn after_change(&mut self) {
-        let rows = self.page_rows();
-        for side in &mut self.sides {
+        let rows = [self.panel_rows(0), self.panel_rows(1)];
+        for (side, rows) in self.sides.iter_mut().zip(rows) {
             side.tabs[side.current].ensure_visible(rows);
         }
     }
@@ -4162,6 +4162,16 @@ impl App {
         let bar = if self.config.show_fkeys { 0.0 } else { FKEYS_H };
         let chrome = CHROME_H - bar + self.jobs.len() as f32 * JOB_ROW_H;
         ((self.window_height - chrome) / self.row_h()).floor().max(1.0) as usize
+    }
+
+    /// Rows that fit in a panel's file list as last laid out (shorter than
+    /// `page_rows` while a terminal shares the window), `page_rows` before
+    /// that and for thumbnails (the list height isn't measured there).
+    fn panel_rows(&self, side: usize) -> usize {
+        match self.list_h[side].get() {
+            h if h > 0.0 && !self.panel(side).thumbnails => ((h / self.row_h()).floor() as usize).max(1),
+            _ => self.page_rows(),
+        }
     }
 
     /// System icon for a path, cached.

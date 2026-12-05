@@ -896,7 +896,7 @@ impl App {
         if let Some(name) = panel.entries.iter().find(|e| e.path == path).map(|e| e.name.clone()) {
             panel.focus(&name);
         }
-        let rows = self.page_rows();
+        let rows = self.panel_rows(v.side);
         self.panel_mut(v.side).ensure_visible(rows);
     }
 
