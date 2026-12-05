@@ -290,7 +290,11 @@ impl App {
                 )
                 .into()
             }));
-            let grid = container(grid).width(Length::Fill).height(Length::Fill).clip(true);
+            // In a layer of its own for the software renderer (see `scroll_layer`).
+            let grid = container(crate::scroll_layer::shifted(grid.into(), start as f32))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .clip(true);
             let bar = scrollbar::attach(grid, start as f32, rows as f32, total as f32, move |at| {
                 Message::ScrollTo(side, at.round() as usize, rows)
             });
@@ -425,5 +429,104 @@ mod tests {
         assert_eq!(grid_dims(w * 3.0 - 1.0, h * 2.0 - 1.0, 128.0), (2, 1));
         // Always at least one tile.
         assert_eq!(grid_dims(10.0, 10.0, 128.0), (1, 1));
+    }
+
+    /// Times wheel scrolling in the panels, the whole window drawn with the
+    /// software renderer as in `markdown::tests::md_frame_cost`. Both panels
+    /// show a temporary folder of `PANEL_FILES` (2000) empty files; with
+    /// `PANEL_THUMBS` in the thumbnail grid, with made-up pictures put in
+    /// the cache. `PANEL_LINES` is the wheel step (1 = three rows of the
+    /// list, one of the grid), `PANEL_SCALE` the scale factor. Run with
+    /// `cargo test -p rustcommander --release panel_frame_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn panel_frame_cost() {
+        use super::super::frame_bench::{ms, Bench};
+        use iced::advanced::mouse;
+        use iced::advanced::widget::Tree;
+        use iced::{Point, Size};
+        use std::time::Instant;
+        let env = |k: &str| std::env::var(k).ok();
+        let files: usize = env("PANEL_FILES").and_then(|s| s.parse().ok()).unwrap_or(2000);
+        let lines: f32 = env("PANEL_LINES").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+        let scale: f32 = env("PANEL_SCALE").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+        let grid = env("PANEL_THUMBS").is_some();
+        let root = std::env::temp_dir().join("rc-panel-bench");
+        let dir = root.join("files");
+        std::fs::create_dir_all(&dir).expect("bench folder");
+        for i in 0..files {
+            let file = std::fs::File::create(dir.join(format!("picture {i:05} of the holiday.jpg"))).expect("bench file");
+            // A fixed date, so the image hash is the same in every run.
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).expect("date");
+        }
+        // Settings from an empty folder, never the user's.
+        std::env::set_var("APPDATA", root.join("appdata"));
+        crate::app::load_fonts();
+        let (mut app, _) = App::new(None);
+        let size = Size::new(1600.0, 1000.0);
+        (app.window_width, app.window_height) = (size.width, size.height);
+        for side in 0..2 {
+            let mut panel = Panel::open(&dir).expect("bench listing");
+            panel.thumbnails = grid;
+            app.sides[side].tabs = vec![panel];
+        }
+        app.sync_grids();
+        let thumb = app.thumb_size();
+        // Stands in for the decodes: a distinct 4:3 picture per file on screen.
+        let fill = |app: &App| {
+            let panel = app.panel(0);
+            let (cols, rows) = panel.grid();
+            let start = panel.view_start(rows);
+            for entry in panel.entries.iter().skip(start * cols).take((rows + 2) * cols) {
+                let key = ThumbKey::of(entry, thumb);
+                if entry.kind == EntryKind::File && !app.thumbs.cache.borrow().contains(&key) {
+                    let (w, h) = (thumb, thumb * 3 / 4);
+                    let seed = entry.name.len() as u32 + start as u32 * 7;
+                    let rgba: Vec<u8> = (0..w * h).flat_map(|p| [(p % w + seed) as u8, (p / w) as u8, seed as u8, 255]).collect();
+                    app.thumbs.cache.borrow_mut().insert(key, Some(image::Handle::from_rgba(w, h, rgba)));
+                }
+            }
+        };
+        let mut bench = Bench::new(size, scale, iced::Font::with_name("Segoe UI"));
+        let limits = bench.limits();
+        let cursor = mouse::Cursor::Available(Point::new(400.0, 500.0));
+        let mut tree = None;
+        let (mut tl, mut tr, mut worst) = (0.0, 0.0, 0.0f64);
+        let frames = 60;
+        for k in 0..=frames {
+            if k > 0 {
+                let _ = app.update(Message::Wheel(0, -lines));
+            }
+            if grid {
+                fill(&app);
+            }
+            let t = Instant::now();
+            let mut el = app.view();
+            let tree = tree.get_or_insert_with(|| Tree::new(&el));
+            tree.diff(&el);
+            let node = el.as_widget_mut().layout(tree, &bench.r, &limits);
+            let built = ms(t);
+            let spent = bench.frame(&el, tree, &node, cursor);
+            if k > 0 {
+                tl += built;
+                tr += spent;
+                worst = worst.max(spent);
+            }
+        }
+        bench.check();
+        let n = f64::from(frames);
+        let panel = app.panel(0);
+        println!(
+            "{} {files} files, now at row {}: per frame: view+layout {:.2} ms, draw+raster {:.2} ms \
+             (worst {worst:.2}), {:.1} damage rects, max {} layers",
+            if grid { "grid" } else { "list" },
+            panel.view_start(panel.grid().1),
+            tl / n,
+            tr / n,
+            bench.rects_per_frame(),
+            bench.layers,
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

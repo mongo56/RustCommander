@@ -33,6 +33,8 @@ mod term_glyphs;
 mod term_links;
 mod term_osc;
 mod thumbs;
+#[cfg(test)]
+mod frame_bench;
 mod undo;
 mod update;
 mod user_cmds;

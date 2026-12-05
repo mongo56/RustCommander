@@ -12,6 +12,7 @@ mod icon_art;
 mod keymap;
 mod press_probe;
 mod ring;
+mod scroll_layer;
 mod scrollbar;
 mod hotlist;
 mod name_part;

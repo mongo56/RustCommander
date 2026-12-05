@@ -4,6 +4,7 @@
 use super::*;
 use crate::theme::{hspace, sized_space};
 use crate::ring::Ring;
+use crate::scroll_layer;
 use crate::theme::filled;
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -672,7 +673,8 @@ impl App {
             // `ring`); a shorter list is just in order.
             let slots = end - start;
             let children = (0..slots).map(|k| self.entry_row(side, start + (k + slots - start % slots) % slots, active)).collect();
-            let rows_view = container(Ring::new(children, row_h, start))
+            // In a layer of its own for the software renderer (see `scroll_layer`).
+            let rows_view = container(scroll_layer::shifted(Ring::new(children, row_h, start).into(), start as f32))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .clip(true);
