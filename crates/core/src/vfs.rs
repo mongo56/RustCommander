@@ -920,6 +920,18 @@ pub(crate) fn open_7z(file: &Path, disk: &Path) -> io::Result<(sevenz_rust2::Arc
     }
 }
 
+/// A reader that notes (in `.1`) whether reading from it failed, to tell
+/// errors of the archive from those of where its data goes.
+struct ReadFailed<'a>(&'a mut dyn Read, bool);
+
+impl Read for ReadFailed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read(buf);
+        self.1 |= read.is_err();
+        read
+    }
+}
+
 pub(crate) fn sevenz_err(file: &Path, e: sevenz_rust2::Error) -> io::Error {
     match e {
         sevenz_rust2::Error::PasswordRequired | sevenz_rust2::Error::MaybeBadPassword(_) => password_error(file),
@@ -1242,6 +1254,7 @@ impl Archive {
                 }
             }
         }
+        let aes = sevenz_rust2::EncoderMethod::ID_AES256_SHA256;
         for (block, mut want) in blocks {
             let mut index = map.block_first_file_index[block];
             let mut stop = false;
@@ -1250,20 +1263,24 @@ impl Archive {
                 let here = index;
                 index += 1;
                 if let Some(i) = want.remove(&here) {
-                    match each(i, reader) {
+                    let mut watched = ReadFailed(reader, false);
+                    match each(i, &mut watched) {
                         Ok(true) => {}
                         Ok(false) => stop = true,
-                        Err(e) => failure = Some(e),
+                        Err(e) => failure = Some((e, watched.1)),
                     }
                 }
                 Ok::<bool, sevenz_rust2::Error>(!stop && failure.is_none() && !want.is_empty())
             };
             let decoder = sevenz_rust2::BlockDecoder::new(1, block, &archive, &password, &mut source);
             let result = decoder.for_each_entries(&mut on_entry);
-            if let Some(e) = failure {
-                // A wrong password shows as garbage data.
+            if let Some((e, from_archive)) = failure {
+                // A wrong password shows as garbage data: any error decoding
+                // an encrypted block (the decoder may call it corrupt input).
+                let aes_block = archive.blocks[block].coders.iter().any(|c| c.encoder_method_id() == aes);
                 let garbled = e.to_string().contains("password") || e.kind() == io::ErrorKind::InvalidData;
-                return Err(if garbled && self.encrypted.is_some() { password_error(&self.file) } else { e });
+                let wrong = (garbled && self.encrypted.is_some()) || (from_archive && aes_block);
+                return Err(if wrong { password_error(&self.file) } else { e });
             }
             result.map_err(|e| sevenz_err(&self.file, e))?;
             if stop {
@@ -1758,6 +1775,52 @@ pub(crate) mod tests {
         assert_eq!(names(&list(&seven, true).unwrap()), ["..", "x.txt"]);
         let vfs = open(&seven).unwrap();
         assert_eq!(read_all(&*vfs, &[seven.join("x.txt")]), [(0, b"seven secret".to_vec())]);
+    }
+
+    #[test]
+    fn encrypted_7z_contents_need_the_right_password() {
+        // Names plain, contents AES: listing works, reading needs the
+        // password, and wrong ones are told apart from other errors.
+        use sevenz_rust2::{encoder_options::AesEncoderOptions, ArchiveEntry, ArchiveWriter, EncoderMethod};
+        let dir = TempDir::new("7z-aes-content");
+        let seven = dir.0.join("c.7z");
+        let mut w = ArchiveWriter::create(&seven).unwrap();
+        w.set_content_methods(vec![AesEncoderOptions::new("right".into()).into(), EncoderMethod::LZMA2.into()]);
+        w.set_encrypt_header(false);
+        w.push_archive_entry::<&[u8]>(ArchiveEntry::new_directory("d"), None).unwrap();
+        w.push_archive_entry(ArchiveEntry::new_file("d/small.txt"), Some(&b"tiny"[..])).unwrap();
+        w.push_archive_entry(ArchiveEntry::new_file("empty.txt"), Some(&b""[..])).unwrap();
+        let entries = ["s/1", "s/2"].map(ArchiveEntry::new_file).to_vec();
+        let big = vec![b'b'; 70_000];
+        let data: [&[u8]; 2] = [b"solid one", &big];
+        w.push_archive_entries(entries, data.into_iter().map(Into::into).collect()).unwrap();
+        w.finish().unwrap();
+
+        assert_eq!(names(&list(&seven, true).unwrap()), ["..", "d", "empty.txt", "s"]);
+        assert!(needs_password(&seven));
+        let vfs = open(&seven).unwrap();
+        let err = vfs.read_files(&[seven.join("s/2")], &mut |_, r| io::copy(r, &mut io::sink()).map(|_| true)).unwrap_err();
+        assert!(err.to_string().contains(PASSWORD_REQUIRED), "{err}");
+        for wrong in ["wrong", "Right", "righ", "right ", "x"] {
+            assert!(!try_password(&seven, wrong).unwrap(), "{wrong}");
+            assert!(needs_password(&seven), "{wrong}");
+        }
+        // A wrong password kept anyway: every file it reads fails as such.
+        set_password(&seven, Some("wrong"));
+        forget(&seven);
+        let vfs = open(&seven).unwrap();
+        for file in ["s/2", "s/1", "d/small.txt"] {
+            let err = vfs.read_files(&[seven.join(file)], &mut |_, r| io::copy(r, &mut io::sink()).map(|_| true)).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{file}: {err}");
+            assert!(err.to_string().contains("Wrong password"), "{file}: {err}");
+        }
+        assert!(try_password(&seven, "right").unwrap());
+        let vfs = open(&seven).unwrap();
+        let files = [seven.join("s/2"), seven.join("empty.txt"), seven.join("d/small.txt"), seven.join("s/1")];
+        assert_eq!(
+            read_all(&*vfs, &files),
+            [(0, big.clone()), (1, Vec::new()), (2, b"tiny".to_vec()), (3, b"solid one".to_vec())]
+        );
     }
 
     #[test]

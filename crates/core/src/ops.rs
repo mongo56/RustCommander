@@ -3392,6 +3392,37 @@ mod tests {
     }
 
     #[test]
+    fn edits_7z_with_a_folder_inside_a_solid_block() {
+        // A folder between the files of a solid block: deleting a file
+        // recompresses the block, adding one keeps it; nothing shifts.
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+        let tmp = TempDir::new("7z-solid-dir");
+        let seven = tmp.0.join("s.7z");
+        let mut w = ArchiveWriter::create(&seven).unwrap();
+        let entries = vec![ArchiveEntry::new_file("one.txt"), ArchiveEntry::new_directory("dir"), ArchiveEntry::new_file("dir/two.txt"), ArchiveEntry::new_file("three.txt")];
+        let data: [&[u8]; 4] = [b"first", b"", b"second", &[b'3'; 3000]];
+        w.push_archive_entries(entries, data.into_iter().map(Into::into).collect()).unwrap();
+        w.finish().unwrap();
+        assert_eq!(zip_names(&seven), ["dir", "dir/two.txt", "one.txt", "three.txt"]);
+        assert_eq!(zip_read(&seven.join("dir/two.txt")), b"second");
+
+        let local = tmp.0.join("new.txt");
+        fs::write(&local, b"added").unwrap();
+        let (o, _) = run_job(Job::Copy(plan_transfer(std::slice::from_ref(&local), &seven).unwrap()), Resolution::Cancel);
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert_eq!(zip_names(&seven), ["dir", "dir/two.txt", "new.txt", "one.txt", "three.txt"]);
+        assert_eq!(zip_read(&seven.join("one.txt")), b"first");
+        assert_eq!(zip_read(&seven.join("dir/two.txt")), b"second");
+
+        let (o, _) = run_job(Job::Delete { paths: vec![seven.join("one.txt")], to_trash: false }, Resolution::Cancel);
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert_eq!(zip_names(&seven), ["dir", "dir/two.txt", "new.txt", "three.txt"]);
+        assert_eq!(zip_read(&seven.join("dir/two.txt")), b"second");
+        assert_eq!(zip_read(&seven.join("three.txt")), &[b'3'; 3000]);
+        assert_eq!(zip_read(&seven.join("new.txt")), b"added");
+    }
+
+    #[test]
     fn files_move_out_of_7z() {
         // A file moved out of a 7z into a folder, and copied back in.
         let tmp = TempDir::new("7z-out");
@@ -3894,6 +3925,40 @@ mod tests {
         assert!(o.errors.is_empty(), "{:?}", o.errors);
         assert_eq!(fs::read(out.join("all/b.txt")).unwrap(), b"edited");
         let _ = fs::remove_dir_all(vfs::temp_path(&nested).parent().unwrap());
+    }
+
+    #[test]
+    fn packs_and_unpacks_plain_7z() {
+        // Pack → list → unpack keeps contents, empty files and folders, and
+        // file and folder dates.
+        let tmp = TempDir::new("pack-7z");
+        let src = tree(&tmp.0);
+        fs::create_dir_all(src.join("empty")).unwrap();
+        fs::write(src.join("sub/nothing.txt"), b"").unwrap();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+        File::options().write(true).open(src.join("a.txt")).unwrap().set_modified(old).unwrap();
+        set_dir_modified(&src.join("sub").join("deep"), old).unwrap();
+        let archive = tmp.0.join("p.7z");
+        let (o, _) = run_job(Job::Pack { sources: vec![src.clone()], archive: archive.clone(), password: None }, Resolution::Cancel);
+        assert!(o.errors.is_empty() && !o.cancelled, "{:?}", o.errors);
+        assert!(!vfs::needs_password(&archive));
+        assert_eq!(
+            zip_names(&archive),
+            ["src", "src/a.txt", "src/empty", "src/sub", "src/sub/b.bin", "src/sub/deep", "src/sub/deep/c.txt", "src/sub/nothing.txt"]
+        );
+        let listed = vfs::list(&archive.join("src"), true).unwrap();
+        let a = listed.iter().find(|e| e.name == "a.txt").unwrap();
+        assert_eq!(a.size, 3);
+        assert_eq!(a.modified.unwrap().timestamp(), 1_500_000_000);
+
+        let out = tmp.0.join("out");
+        let (o, _) = run_job(Job::Unpack { archives: vec![archive], target: out.clone() }, Resolution::Cancel);
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert_eq!(files_under(&out.join("src")), files_under(&src));
+        assert!(out.join("src/empty").is_dir());
+        assert_eq!(fs::metadata(out.join("src/a.txt")).unwrap().modified().unwrap(), old);
+        let got = fs::metadata(out.join("src/sub/deep")).unwrap().modified().unwrap();
+        assert!(got.duration_since(old).unwrap_or_default() <= Duration::from_secs(2), "{got:?}");
     }
 
     #[test]
