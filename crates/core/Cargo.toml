@@ -19,7 +19,7 @@ sevenz-rust2 = { version = "0.24", default-features = false, features = ["compre
 tar = "0.4"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 bzip2 = "0.6"
-suppaftp = { version = "12.2", features = ["rustls-ring"] }
+suppaftp = { version = "13", features = ["rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
 ring = "0.17"
