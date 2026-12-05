@@ -154,6 +154,9 @@ pub enum ViewerMsg {
     /// Where the sidebar's headings are (for the load `seq`), and the entry
     /// to scroll to then, if one was clicked.
     MdTocTops(u64, Option<usize>, Option<markdown::Tops>),
+    /// Where the heading a link points at is (for the load `seq`): its leaf
+    /// and its top (as `Tops` of that one heading).
+    MdAnchorTop(u64, usize, Option<markdown::Tops>),
 }
 
 /// A left press in rendered Markdown: the range of `unit` it was on (the
@@ -208,6 +211,10 @@ struct MdState {
     measuring: Option<(f32, f32)>,
     /// The sidebar entry last jumped to and the offset it scrolled to.
     jumped: Option<(usize, f32)>,
+    /// A link to a heading of another file: its fragment, until the file is loaded.
+    anchor: Option<String>,
+    /// The leaf of a heading a link jumps to, until its place is measured.
+    goto: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -442,6 +449,7 @@ impl App {
             ViewerMsg::MdToc(k) => return self.viewer_md_measure(Some(k)),
             ViewerMsg::MdTocToggle => self.viewer_toc_toggle(),
             ViewerMsg::MdTocTops(seq, jump, tops) => return self.viewer_md_tops(seq, jump, tops),
+            ViewerMsg::MdAnchorTop(seq, leaf, tops) => return self.viewer_md_anchor_top(seq, leaf, tops),
         }
         Task::none()
     }
@@ -528,8 +536,14 @@ impl App {
         // Markdown files open rendered.
         v.rendered = md.is_some();
         v.md = md;
+        let anchor = v.mds.anchor.take();
         if v.rendered {
-            return operation::snap_to(markdown_scroll_id(), RelativeOffset::START);
+            let snap = operation::snap_to(markdown_scroll_id(), RelativeOffset::START);
+            return match anchor {
+                // A link to a heading of this file: jump there (after the view is laid out).
+                Some(fragment) => snap.chain(self.viewer_md_anchor(&fragment)),
+                None => snap,
+            };
         }
         Task::none()
     }
@@ -706,6 +720,10 @@ impl App {
         let size = viewport.content_bounds().size();
         let m = &v.mds;
         let stale = !m.tops.as_ref().is_some_and(|t| t.fits(size.width, size.height));
+        // A heading a link jumps to that wasn't found yet: try again now it is laid out.
+        if let Some(leaf) = m.goto {
+            return self.viewer_md_goto(leaf);
+        }
         if open && stale && m.measuring != Some((size.width, size.height)) {
             v.mds.measuring = Some((size.width, size.height));
             return self.viewer_md_measure(None);
@@ -719,8 +737,46 @@ impl App {
         let Some(v) = self.screen.viewer() else { return Task::none() };
         let Some(md) = v.md.as_ref().filter(|md| v.rendered && md.has_toc()) else { return Task::none() };
         let seq = v.seq;
-        markdown::heading_tops(markdown_scroll_id(), &md.toc)
+        let leaves: Vec<usize> = md.toc.iter().map(|e| e.leaf).collect();
+        markdown::heading_tops(markdown_scroll_id(), &leaves)
             .map(move |tops| Message::Viewer(ViewerMsg::MdTocTops(seq, jump, tops)))
+    }
+
+    /// A link to the heading `#fragment` (`%xx` decoded) of the rendered
+    /// Markdown shown: scrolls to it, or says it isn't there.
+    fn viewer_md_anchor(&mut self, fragment: &str) -> Task<Message> {
+        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(md) = v.md.as_ref().filter(|_| v.rendered) else { return Task::none() };
+        match md.anchor_leaf(fragment) {
+            Some(leaf) => self.viewer_md_goto(leaf),
+            None => {
+                v.note = Some((format!("Heading not found: #{fragment}"), Tone::Info));
+                Task::none()
+            }
+        }
+    }
+
+    /// Scrolls the rendered Markdown to the heading that is leaf `leaf`:
+    /// as a click on its sidebar entry if it has one, else to its measured top.
+    fn viewer_md_goto(&mut self, leaf: usize) -> Task<Message> {
+        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(md) = v.md.clone().filter(|_| v.rendered) else { return Task::none() };
+        v.mds.goto = Some(leaf);
+        if let Some(k) = md.toc.iter().position(|e| e.leaf == leaf).filter(|_| md.has_toc()) {
+            return self.viewer_md_measure(Some(k));
+        }
+        let seq = v.seq;
+        markdown::heading_tops(markdown_scroll_id(), &[leaf])
+            .map(move |tops| Message::Viewer(ViewerMsg::MdAnchorTop(seq, leaf, tops)))
+    }
+
+    fn viewer_md_anchor_top(&mut self, seq: u64, leaf: usize, tops: Option<markdown::Tops>) -> Task<Message> {
+        let Some(v) = self.screen.viewer_mut().filter(|v| v.seq == seq && v.rendered) else { return Task::none() };
+        let Some(y) = tops.as_ref().and_then(|t| markdown::toc_jump(t, 0)) else { return Task::none() };
+        if v.mds.goto == Some(leaf) {
+            v.mds.goto = None;
+        }
+        operation::scroll_to(markdown_scroll_id(), AbsoluteOffset { x: 0.0, y })
     }
 
     fn viewer_md_tops(&mut self, seq: u64, jump: Option<usize>, tops: Option<markdown::Tops>) -> Task<Message> {
@@ -728,6 +784,12 @@ impl App {
         v.mds.measuring = None;
         let Some(tops) = tops else { return Task::none() };
         let target = jump.and_then(|k| Some((k, markdown::toc_jump(&tops, k)?)));
+        if let Some(md) = v.md.as_ref().filter(|_| target.is_some()) {
+            // The heading a link jumps to is reached.
+            if v.mds.goto.is_some_and(|leaf| jump.and_then(|k| md.toc.get(k)).is_some_and(|e| e.leaf == leaf)) {
+                v.mds.goto = None;
+            }
+        }
         v.mds.tops = Some(tops);
         match target {
             Some((k, y)) => {
@@ -782,6 +844,18 @@ impl App {
             });
             return Task::none();
         }
+        let fragment = link_fragment(target);
+        // `#heading` (or `?query#heading`): a place in this file; a bare `#` does nothing.
+        if target.split(['#', '?']).next().unwrap_or("").is_empty() {
+            return match fragment {
+                Some(f) => self.viewer_md_anchor(&f),
+                None if target.contains('#') => Task::none(),
+                None => {
+                    v.note = Some((format!("Link not followed: {target}"), Tone::Info));
+                    Task::none()
+                }
+            };
+        }
         let Some(path) = link_path(v.path(), target) else {
             v.note = Some((format!("Link not followed: {target}"), Tone::Info));
             return Task::none();
@@ -790,6 +864,13 @@ impl App {
             v.note = Some((format!("Only links to other Markdown files open here: {target}"), Tone::Info));
             return Task::none();
         }
+        // A heading of the file shown: no need to load it again.
+        if path == v.path() && v.rendered {
+            return match fragment {
+                Some(f) => self.viewer_md_anchor(&f),
+                None => Task::none(),
+            };
+        }
         let index = match v.files.iter().position(|p| *p == path) {
             Some(i) => i,
             None => {
@@ -797,7 +878,12 @@ impl App {
                 v.index + 1
             }
         };
-        self.viewer_show(index)
+        let task = self.viewer_show(index);
+        // Jumped to once the file is loaded (`viewer_loaded`).
+        if let Some(v) = self.screen.viewer_mut() {
+            v.mds.anchor = fragment;
+        }
+        task
     }
 
     pub(super) fn close_viewer(&mut self) {
@@ -1910,6 +1996,13 @@ fn link_path(from: &Path, target: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// The heading a link `target` points at: its `#fragment`, `%xx` decoded
+/// (`None` for none or an empty one).
+fn link_fragment(target: &str) -> Option<String> {
+    let (_, fragment) = target.split_once('#')?;
+    Some(percent_decode(fragment)).filter(|f| !f.is_empty())
+}
+
 /// `%xx` escapes decoded (invalid ones kept as they are).
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -2050,7 +2143,7 @@ fn zoom_offset(size: f32, view: f32, old: f32, new: f32, offset: f32, p: f32) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{link_path, percent_decode, zoom_offset};
+    use super::{link_fragment, link_path, percent_decode, zoom_offset};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -2062,6 +2155,17 @@ mod tests {
         assert_eq!(link_path(from, "#section"), None);
         assert_eq!(link_path(from, "mailto:me@x.org"), None);
         assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(link_path(from, "other.md#1-can-the-hex"), Some(PathBuf::from(r"C:\docs\guide\other.md")));
+    }
+
+    #[test]
+    fn markdown_link_fragments() {
+        assert_eq!(link_fragment("#section").as_deref(), Some("section"));
+        assert_eq!(link_fragment("other.md#part-2").as_deref(), Some("part-2"));
+        assert_eq!(link_fragment("a.md?x=1#frag").as_deref(), Some("frag"));
+        assert_eq!(link_fragment("#%C3%BCber-uns").as_deref(), Some("über-uns"));
+        assert_eq!(link_fragment("#"), None);
+        assert_eq!(link_fragment("other.md"), None);
     }
 
     #[test]

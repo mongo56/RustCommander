@@ -330,6 +330,9 @@ pub struct Doc {
     pub copyable: Vec<(usize, usize)>,
     /// The headings of levels 1-3, in document order (the contents sidebar).
     pub toc: Vec<TocEntry>,
+    /// Every heading's link anchor (GitHub's `slug` of its text, made unique)
+    /// and its leaf, in document order.
+    pub anchors: Vec<(String, usize)>,
 }
 
 /// A heading listed in the contents sidebar.
@@ -351,7 +354,7 @@ pub(super) const TOC_MIN: usize = 2;
 pub(super) fn parse_doc(src: &str) -> Doc {
     let blocks = parse(src);
     let flat = flatten(&blocks);
-    Doc { blocks, leaves: flat.out, copyable: flat.ranges, toc: flat.toc }
+    Doc { blocks, leaves: flat.out, copyable: flat.ranges, toc: flat.toc, anchors: flat.anchors }
 }
 
 impl Doc {
@@ -359,6 +362,46 @@ impl Doc {
     pub(super) fn has_toc(&self) -> bool {
         self.toc.len() >= TOC_MIN
     }
+
+    /// The leaf of the heading a link fragment (`%xx` already decoded)
+    /// names, compared without regard to case. Failing an exact match, runs
+    /// of `-` count as one: other generators slug "B: Path" as `b--path`.
+    pub(super) fn anchor_leaf(&self, fragment: &str) -> Option<usize> {
+        let want = fragment.to_lowercase();
+        let loose = |s: &str| s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+        let exact = self.anchors.iter().find(|(a, _)| *a == want);
+        exact.or_else(|| self.anchors.iter().find(|(a, _)| loose(a) == loose(&want))).map(|&(_, leaf)| leaf)
+    }
+}
+
+/// GitHub's anchor for a heading with the plain text `text`: lower case,
+/// spaces to `-`, punctuation and symbols other than `-` and `_` dropped
+/// (letters and digits of any script kept).
+pub(super) fn slug(text: &str) -> String {
+    text.trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            '-' | '_' => Some(c),
+            c if c.is_whitespace() => Some('-'),
+            // Combining marks (decomposed accents) belong to their letter.
+            c if c.is_alphanumeric() || ('\u{300}'..='\u{36f}').contains(&c) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `slug` made unique among `seen` (GitHub: `-1`, `-2`, ... for repeats), and added to it.
+fn unique_slug(text: &str, seen: &mut std::collections::HashSet<String>) -> String {
+    let base = slug(text);
+    let mut out = base.clone();
+    let mut n = 0;
+    while seen.contains(&out) {
+        n += 1;
+        out = format!("{base}-{n}");
+    }
+    seen.insert(out.clone());
+    out
 }
 
 fn plain(inlines: &[Inline]) -> String {
@@ -380,6 +423,9 @@ struct Flat {
     marker: Option<String>,
     /// Headings of levels 1-3.
     toc: Vec<TocEntry>,
+    /// Every heading's anchor and leaf, and the anchors given so far.
+    anchors: Vec<(String, usize)>,
+    slugs: std::collections::HashSet<String>,
 }
 
 impl Flat {
@@ -407,6 +453,8 @@ impl Flat {
                         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
                         self.toc.push(TocEntry { level: *level, text: line, leaf: self.out.len() });
                     }
+                    let anchor = unique_slug(&text, &mut self.slugs);
+                    self.anchors.push((anchor, self.out.len()));
                     self.push(Kind::Text, vec![text], depth, group);
                 }
                 Block::Paragraph(s) => self.push(Kind::Text, vec![plain(s)], depth, group),
@@ -789,9 +837,9 @@ impl Tops {
     }
 }
 
-/// Finds the headings of `toc` (as drawn by the last `view`) in the
-/// scrollable `scroll`.
-pub(super) fn heading_tops(scroll: iced::widget::Id, toc: &[TocEntry]) -> iced::Task<Option<Tops>> {
+/// Finds the headings that are the leaves `leaves` (as drawn by the last
+/// `view`) in the scrollable `scroll`.
+pub(super) fn heading_tops(scroll: iced::widget::Id, leaves: &[usize]) -> iced::Task<Option<Tops>> {
     use iced::advanced::widget::{self, operation, Operation};
     use iced::Rectangle;
     use std::collections::HashMap;
@@ -844,8 +892,8 @@ pub(super) fn heading_tops(scroll: iced::widget::Id, toc: &[TocEntry]) -> iced::
         }
     }
 
-    let ids = toc.iter().enumerate().map(|(k, e)| (widget::Id::from(heading_id(e.leaf)), k)).collect();
-    widget::operate(Measure { scroll, ids, frame: None, tops: vec![None; toc.len()] })
+    let ids = leaves.iter().enumerate().map(|(k, &leaf)| (widget::Id::from(heading_id(leaf)), k)).collect();
+    widget::operate(Measure { scroll, ids, frame: None, tops: vec![None; leaves.len()] })
 }
 
 /// How far (pixels) below the top of the view a heading jumped to from the
@@ -1232,8 +1280,8 @@ impl Ctx<'_> {
                 let inner: Element<'static, Message> =
                     if *level <= 2 { column![title, hline(c)].spacing(4).into() } else { title };
                 let wrap = container(self.leaf(i, inner, self.tinted(i, n == 0))).padding(Padding { top, ..Padding::ZERO });
-                // Found by `heading_tops` (the contents sidebar).
-                if *level <= TOC_LEVELS { wrap.id(iced::widget::Id::from(heading_id(i))).into() } else { wrap.into() }
+                // Found by `heading_tops` (the contents sidebar and links to headings).
+                wrap.id(iced::widget::Id::from(heading_id(i))).into()
             }
             Block::Code(code) => {
                 let i = self.take();
@@ -1690,6 +1738,34 @@ mod tests {
         assert_eq!(doc.toc.iter().map(|e| e.leaf).collect::<Vec<_>>(), [0, 2, 5, 6, 9]);
         assert!(doc.has_toc());
         assert!(!parse_doc("# Only one\n\ntext\n\n#### Deep\n").has_toc());
+    }
+
+    #[test]
+    fn heading_slugs_follow_github() {
+        assert_eq!(slug("1. Can the hEX RB750Gr2 handle gigabit?"), "1-can-the-hex-rb750gr2-handle-gigabit");
+        assert_eq!(slug("Hello, World!"), "hello-world");
+        assert_eq!(slug("Ünïcode Title"), "ünïcode-title");
+        assert_eq!(slug("a  b"), "a--b");
+        assert_eq!(slug("foo_bar-baz"), "foo_bar-baz");
+        assert_eq!(slug("Привет мир 2"), "привет-мир-2");
+        assert_eq!(slug("C++ & Rust (2024)"), "c--rust-2024");
+    }
+
+    #[test]
+    fn heading_anchors_are_unique_and_plain() {
+        let doc = parse_doc("# Intro\n\n## Intro\n\ntext\n\n#### Intro\n\n## Use `foo` *now*\n\n> ### Quoted [link](x.md)\n");
+        let anchors: Vec<_> = doc.anchors.iter().map(|(a, _)| a.as_str()).collect();
+        assert_eq!(anchors, ["intro", "intro-1", "intro-2", "use-foo-now", "quoted-link"]);
+        // Each anchor's leaf is its heading.
+        assert_eq!(doc.leaves[doc.anchors[2].1].pieces, ["Intro"]);
+        assert_eq!(doc.leaves[doc.anchors[3].1].pieces, ["Use foo now"]);
+        assert_eq!(doc.anchor_leaf("Use-Foo-Now"), Some(doc.anchors[3].1));
+        assert_eq!(doc.anchor_leaf("intro-2"), Some(doc.anchors[2].1));
+        assert_eq!(doc.anchor_leaf("missing"), None);
+        // Other generators keep a `-` per dropped `:`; GitHub doesn't.
+        let doc = parse_doc("## Appendix B: Path B (hAP ax³ as router + AP)\n");
+        assert_eq!(doc.anchors[0].0, "appendix-b-path-b-hap-ax³-as-router--ap");
+        assert_eq!(doc.anchor_leaf("appendix-b--path-b-hap-ax³-as-router--ap"), Some(doc.anchors[0].1));
     }
 
     #[test]
