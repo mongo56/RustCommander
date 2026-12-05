@@ -194,12 +194,18 @@ impl App {
             // Sliding up: back down from where it is.
             Some((start, false)) => Some((reversed_start(start, now), true)),
             Some(opening) => Some(opening),
-            None if self.term_drop.is_none() && slide && self.config.terminal_dropdown_slide => Some((now, true)),
+            None if self.term_drop.is_none() && slide && self.slides() => Some((now, true)),
             None => None,
         };
         self.term_drop = Some(id);
         self.term_drop_keys = true;
         self.sync_term_visible();
+    }
+
+    /// The drop-down slides (setting `terminal_dropdown_slide`), but not with
+    /// the software renderer, where each frame of the slide redraws the window.
+    fn slides(&self) -> bool {
+        self.config.terminal_dropdown_slide && !theme::software()
     }
 
     /// Slides the drop-down up (the terminal keeps running); the panels get the keys.
@@ -212,7 +218,7 @@ impl App {
         match self.term_slide {
             Some((_, false)) => {}
             Some((start, true)) => self.term_slide = Some((reversed_start(start, now), false)),
-            None if self.config.terminal_dropdown_slide && self.screen.is_none() => self.term_slide = Some((now, false)),
+            None if self.slides() && self.screen.is_none() => self.term_slide = Some((now, false)),
             None => self.finish_hide_drop(),
         }
         self.sync_term_visible();
