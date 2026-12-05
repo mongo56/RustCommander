@@ -1922,6 +1922,7 @@ fn markdown_body(v: &Viewer, toc: bool) -> Element<'_, Message> {
         .id(markdown_scroll_id())
         .direction(Direction::Vertical(scrollbar::bar()))
         .style(scrollbar::style)
+        .auto_scroll(true)
         .on_scroll(|viewport| Message::Viewer(ViewerMsg::MdScrolled(viewport)))
         .width(Length::Fill)
         .height(Length::Fill);

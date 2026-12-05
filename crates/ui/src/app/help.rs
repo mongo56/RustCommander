@@ -309,7 +309,7 @@ impl App {
                     list = list.push(hoverable(line.into()));
                 }
             }
-            scrollbar::thin(list).id(list_id()).height(Length::Fill).into()
+            scrollbar::thin(list).auto_scroll(true).id(list_id()).height(Length::Fill).into()
         });
         let body = container(list)
             .width(Length::Fill)

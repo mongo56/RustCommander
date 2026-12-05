@@ -977,6 +977,7 @@ pub(super) fn toc_view(toc: &[TocEntry], current: Option<usize>, open: bool) -> 
     let list = scrollable(scrolled(entries.into()))
         .direction(scrollable::Direction::Vertical(crate::scrollbar::bar()))
         .style(crate::scrollbar::style)
+        .auto_scroll(true)
         .height(Length::Fill);
     let side =
         container(column![head, list]).width(Length::Fixed(TOC_W - 1.0)).height(Length::Fill).style(filled(c.header));
@@ -1836,6 +1837,7 @@ mod tests {
             let body = scrollable::Scrollable::new(doc_el)
                 .direction(scrollable::Direction::Vertical(scrollbar::bar()))
                 .style(scrollbar::style)
+                .auto_scroll(true)
                 .width(Length::Fill)
                 .height(Length::Fill);
             let side = lazy(1u8, move |_| toc_view(&doc.toc, Some(0), true));
