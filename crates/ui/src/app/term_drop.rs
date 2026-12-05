@@ -377,7 +377,10 @@ impl App {
 
     /// `content` with a tooltip `tip` (a card) at `position`.
     fn tipped<'a>(content: Element<'a, Message>, tip: Element<'a, Message>, position: tooltip::Position) -> Element<'a, Message> {
-        tooltip(content, container(tip).padding([5, 10]).max_width(420).style(theme::drag_label), position).gap(4).into()
+        tooltip(content, container(tip).padding([5, 10]).max_width(420).style(theme::drag_label), position)
+            .gap(4)
+            .delay(theme::TIP_DELAY)
+            .into()
     }
 
     /// `tipped` with a one-line text.

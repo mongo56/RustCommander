@@ -5,6 +5,10 @@ use iced::widget::{button, container, progress_bar, text_input};
 use iced::{Background, Border, Color, Theme};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
+use std::time::Duration;
+
+/// How long the pointer rests on something before its tooltip shows (the "(?)" key lists stay instant).
+pub const TIP_DELAY: Duration = Duration::from_millis(500);
 
 const fn rgb(hex: u32) -> Color {
     Color {

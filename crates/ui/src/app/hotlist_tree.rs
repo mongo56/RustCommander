@@ -993,6 +993,7 @@ impl App {
             tooltip::Position::Bottom,
         )
         .gap(4)
+        .delay(theme::TIP_DELAY)
         .into()
     }
 
@@ -1018,6 +1019,7 @@ impl App {
             tooltip::Position::Bottom,
         )
         .gap(4)
+        .delay(theme::TIP_DELAY)
         .into()
     }
 
@@ -1276,6 +1278,7 @@ impl App {
                 tooltip::Position::Bottom,
             )
             .gap(2)
+            .delay(theme::TIP_DELAY)
             .into(),
             None => area.into(),
         }

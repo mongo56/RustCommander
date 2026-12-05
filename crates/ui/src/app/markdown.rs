@@ -940,6 +940,7 @@ pub(super) fn toc_view(toc: &[TocEntry], current: Option<usize>, open: bool) -> 
             tooltip::Position::Right,
         )
         .gap(4)
+        .delay(theme::TIP_DELAY)
         .into()
     };
     let line = container(hspace(1)).width(1).height(Length::Fill).style(filled(c.border));

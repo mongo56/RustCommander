@@ -368,6 +368,7 @@ impl App {
                     container(text(label).size(12)).padding([3, 8]).style(theme::drag_label),
                     tooltip::Position::Bottom,
                 )
+                .delay(theme::TIP_DELAY)
                 .into(),
                 None => button,
             }
@@ -418,6 +419,7 @@ impl App {
             container(text("Network").size(12)).padding([3, 8]).style(theme::drag_label),
             tooltip::Position::Bottom,
         )
+        .delay(theme::TIP_DELAY)
         .into()
     }
 
@@ -1124,7 +1126,8 @@ impl App {
                         container(text(tip).size(12)).padding([3, 8]).max_width(420).style(theme::drag_label),
                         tooltip::Position::Bottom,
                     )
-                    .gap(2),
+                    .gap(2)
+                    .delay(theme::TIP_DELAY),
                 ),
                 None => row_button(content, i).into(),
             });
@@ -1301,6 +1304,7 @@ impl App {
                     tooltip::Position::Top,
                 )
                 .gap(4)
+                .delay(theme::TIP_DELAY)
                 .into(),
                 None => el,
             }
@@ -1384,7 +1388,7 @@ impl App {
                     ..container::Style::default()
                 });
             let tip = container(text(what).size(theme::SIZE_SMALL)).padding([3, 8]).style(theme::drag_label);
-            line = line.push(tooltip(chip, tip, tooltip::Position::Top).gap(4));
+            line = line.push(tooltip(chip, tip, tooltip::Position::Top).gap(4).delay(theme::TIP_DELAY));
         }
         (line, (used - GAP).max(0.0))
     }
