@@ -38,6 +38,6 @@ junction = "2.1"
 
 [dev-dependencies]
 sevenz-rust2 = { version = "0.24", default-features = false, features = ["compress", "aes256"] }
-libunftp = { version = "0.24", default-features = false, features = ["ring"] }
+libunftp = { version = "0.25", default-features = false, features = ["ring"] }
 unftp-sbe-fs = "0.4"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
