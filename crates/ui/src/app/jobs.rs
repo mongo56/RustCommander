@@ -99,6 +99,15 @@ impl App {
             self.info(format!("Can't {what} in {place}: open a share first"));
             return true;
         }
+        // Phones: read-only for now (copying off them works).
+        if mtp::is_list(&self.panel(side).path) {
+            self.info(format!("Can't {what} in the device list: open a device first"));
+            return true;
+        }
+        if mtp::is_mtp(&self.panel(side).path) {
+            self.info(format!("Can't {what} on a phone yet: copy the files to a local folder first (F5)"));
+            return true;
+        }
         if remote::is_remote(&self.panel(side).path) {
             if !zip_ok {
                 self.info(format!("Can't {what} on a server: copy the files to a local folder first"));

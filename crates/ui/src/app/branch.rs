@@ -70,6 +70,10 @@ impl App {
             self.info("Branch view doesn't work on servers yet");
             return Task::none();
         }
+        if mtp::is_mtp(&panel.path) {
+            self.info("Branch view doesn't work on phones yet");
+            return Task::none();
+        }
         let (root, hidden) = (panel.path.clone(), panel.show_hidden);
         self.next_listing += 1;
         let seq = self.next_listing;

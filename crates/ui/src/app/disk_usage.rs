@@ -510,8 +510,8 @@ impl App {
             }
             _ => panel.path.clone(),
         };
-        if vfs::is_net_listing(&root) {
-            self.info("Disk usage scans a folder or a share, not the network list");
+        if vfs::is_net_listing(&root) || rc_core::mtp::is_list(&root) {
+            self.info("Disk usage scans a folder or a share, not the network or device list");
             return Task::none();
         }
         let last = self.disk_usage_last.take().filter(|d| d.root == root && d.scanned.is_some());

@@ -332,6 +332,29 @@ pub fn plan_transfer(sources: &[PathBuf], target: &Path) -> Result<Vec<Transfer>
     Ok(transfers)
 }
 
+/// The first path on a phone (`mtp:`) that `job` would change (or read
+/// for anything but a copy to a local folder); `None` if it changes none.
+fn phone_write(job: &Job) -> Option<&Path> {
+    let on = |p: &PathBuf| crate::mtp::is_mtp(p);
+    fn first(paths: &[PathBuf]) -> Option<&Path> {
+        paths.iter().find(|p| crate::mtp::is_mtp(p)).map(PathBuf::as_path)
+    }
+    match job {
+        Job::Copy(ts) => ts.iter().find(|t| on(&t.dst)).map(|t| t.dst.as_path()),
+        Job::Move(ts) => ts.iter().find_map(|t| [&t.src, &t.dst].into_iter().find(|p| on(p))).map(PathBuf::as_path),
+        Job::Delete { paths, .. } | Job::SetAttrib { paths, .. } => first(paths),
+        Job::MakeDir(path) => Some(path.as_path()).filter(|p| crate::mtp::is_mtp(p)),
+        Job::Rename { from, to } => [from, to].into_iter().find(|p| on(p)).map(PathBuf::as_path),
+        Job::Pack { sources, archive, .. } => first(std::slice::from_ref(archive)).or_else(|| first(sources)),
+        Job::Unpack { archives, target } => first(std::slice::from_ref(target)).or_else(|| first(archives)),
+        Job::Update { src, dst, .. } => [src, dst].into_iter().find(|p| on(p)).map(PathBuf::as_path),
+        Job::Split { src, target, .. } | Job::Combine { first: src, target } => {
+            [src, target].into_iter().find(|p| on(p)).map(PathBuf::as_path)
+        }
+        Job::PasteVirtual { target, .. } => Some(target.as_path()).filter(|p| crate::mtp::is_mtp(p)),
+    }
+}
+
 /// An archive (its root) or a folder inside one.
 fn is_archive_dir(path: &Path) -> bool {
     vfs::in_archive(path) && vfs::open(path).and_then(|v| v.stat(path)).is_ok_and(|e| e.is_some_and(|e| e.is_dir()))
@@ -458,8 +481,15 @@ pub fn run(job: &Job, control: &Control, reporter: &mut dyn Reporter) -> Outcome
 pub fn run_with(job: &Job, overwrite: bool, control: &Control, reporter: &mut dyn Reporter) -> Outcome {
     let mut runner = Runner::new(control, reporter, overwrite);
     let mut undo = None;
+    let on_phone = phone_write(job).map(Path::to_path_buf);
 
     match job {
+        // Writes on phones aren't done yet (the UI refuses them first).
+        _ if on_phone.is_some() => {
+            if let Some(path) = &on_phone {
+                runner.fail_msg(path, crate::mtp::NO_WRITES);
+            }
+        }
         Job::Copy(transfers) | Job::Move(transfers) => {
             let is_move = matches!(job, Job::Move(_));
             // A move on one server is a rename: not worth walking the tree.

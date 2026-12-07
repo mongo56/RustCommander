@@ -891,7 +891,13 @@ impl App {
         self.refresh_config();
         let dir = self.panel(self.active).path.clone();
         if vfs::in_archive(&dir) {
-            let place = if remote::is_remote(&dir) { "on a server" } else { "inside an archive" };
+            let place = if remote::is_remote(&dir) {
+                "on a server"
+            } else if rc_core::mtp::is_mtp(&dir) {
+                "on a phone"
+            } else {
+                "inside an archive"
+            };
             self.error(format!("The built-in terminal only opens in local folders, not {place}"));
             return Task::none();
         }
@@ -1349,7 +1355,13 @@ impl App {
             }
         };
         if vfs::in_archive(&dir) {
-            let place = if remote::is_remote(&dir) { "on a server" } else { "inside an archive" };
+            let place = if remote::is_remote(&dir) {
+                "on a server"
+            } else if rc_core::mtp::is_mtp(&dir) {
+                "on a phone"
+            } else {
+                "inside an archive"
+            };
             self.error(format!("The built-in terminal only opens in local folders, not {place}"));
             return Task::none();
         }

@@ -10,6 +10,7 @@ impl App {
     pub(in crate::app) fn disk_space(&self, path: &Path) -> Option<(u64, u64)> {
         let key = match remote::split(path) {
             Some((key, _)) => PathBuf::from(key),
+            None if mtp::is_mtp(path) => mtp::space_key(path)?,
             None => space_root(path)?,
         };
         self.disk.borrow().get(&key).and_then(|(_, space)| *space)

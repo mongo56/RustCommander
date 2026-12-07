@@ -24,6 +24,7 @@ mod hotlist_tree;
 mod markdown;
 mod md_text;
 mod network;
+mod devices;
 mod palette;
 mod screen;
 mod attrib;
@@ -65,7 +66,7 @@ use iced::{event, keyboard, mouse, window, Event, Point, Size, Subscription, Tas
 use rc_core::ops::{self, Conflict, Job, JobEvent, JobHandle, Outcome, Progress, Resolution};
 use rc_core::compare::{CompareOptions, Differences};
 use rc_core::entry::Entry;
-use rc_core::{remote, vfs, Activated, Command, EntryKind, Nav, Panel, SortKey};
+use rc_core::{mtp, remote, vfs, Activated, Command, EntryKind, Nav, Panel, SortKey};
 use rc_platform::{DragOutcome, MenuAction};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -700,6 +701,8 @@ pub enum Message {
     Restored(PathBuf, Result<(PathBuf, Vec<Entry>), String>),
     /// The Network list: its button, the search's progress.
     Net(network::NetMsg),
+    /// The Devices button (phones, `mtp:`).
+    Devices(devices::DevMsg),
     Viewer(viewer::ViewerMsg),
     QuickView(quick_view::QvMsg),
     MultiRename(multi_rename::MrMsg),
@@ -1142,7 +1145,7 @@ fn wait_briefly<T: Send + 'static>(
 /// The volume root of a local or network folder (or archive in one); `None`
 /// on a remote server, the Network list and a server's share list.
 fn space_root(path: &Path) -> Option<PathBuf> {
-    if remote::split(path).is_some() || vfs::is_net_listing(path) {
+    if remote::split(path).is_some() || vfs::is_net_listing(path) || mtp::is_mtp(path) {
         return None;
     }
     path.ancestors().last().map(Path::to_path_buf)
@@ -1162,6 +1165,19 @@ fn remote_space(path: &Path) -> Task<Message> {
                 (root, rx.await.ok().flatten())
             },
             |(root, space)| Message::RemoteSpace(root, space),
+        );
+    }
+    if let Some(key) = mtp::space_key(path) {
+        let path = path.to_path_buf();
+        return Task::perform(
+            async move {
+                let (tx, rx) = iced::futures::channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(mtp::free_space(&path));
+                });
+                rx.await.ok().flatten()
+            },
+            move |space| Message::RemoteSpace(key.clone(), space),
         );
     }
     let Some((key, _)) = remote::split(path) else { return Task::none() };
@@ -1261,6 +1277,21 @@ fn archive_transfer_problem(is_move: bool, sources: &[PathBuf], target: &Path) -
     // A computer (from the Network list).
     if sources.iter().any(|p| vfs::is_net_listing(p)) {
         return Some("Can't copy or move a computer: open one of its shares and select its files");
+    }
+    // Phones: copying off them to a local folder only, for now.
+    if mtp::is_mtp(target) {
+        return Some("Can't copy to a phone yet: only copying off it to a local folder works");
+    }
+    if sources.iter().any(|p| mtp::is_mtp(p)) {
+        if sources.iter().any(|p| mtp::is_list(p) || mtp::is_device(p)) {
+            return Some("Can't copy a whole device: open it and select its folders or files");
+        }
+        if is_move {
+            return Some("Can't move files off a phone yet: copy them with F5");
+        }
+        if vfs::in_archive(target) {
+            return Some("Can't copy from a phone into an archive or onto a server: copy to a local folder first");
+        }
     }
     let from_server = sources.iter().any(|p| remote::is_remote(p));
     match (from_server, remote::is_remote(target)) {
@@ -1362,6 +1393,9 @@ fn env_var_any_case(name: &str) -> Option<String> {
 /// paths start at `base`.
 fn resolve_typed_path(raw: &str, base: &Path) -> PathBuf {
     let expanded;
+    if let Some(path) = mtp::normalize(Path::new(raw)) {
+        return path;
+    }
     let raw = if raw.contains('%') && !remote::is_remote(Path::new(raw)) {
         expanded = rc_core::fs::expand_env(raw, env_var_any_case);
         expanded.as_str()
@@ -1443,6 +1477,9 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     }
     if vfs::is_network(path) {
         return vfs::network_path();
+    }
+    if let Some(path) = mtp::normalize(path) {
+        return path;
     }
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -1679,5 +1716,25 @@ mod tests {
             assert_eq!(archive_transfer_problem(is_move, std::slice::from_ref(&a), &same), None);
         }
         assert_eq!(archive_transfer_problem(false, &[a], &std::env::temp_dir()), None);
+    }
+
+    #[test]
+    fn phone_paths_typed_and_transfers() {
+        let base = Path::new(r"C:\work");
+        assert_eq!(resolve_typed_path("mtp:", base), mtp::list_path());
+        assert_eq!(resolve_typed_path(r"MTP:\", base), mtp::list_path());
+        assert_eq!(resolve_typed_path("mtp:/Pixel/Internal/", base), PathBuf::from(r"mtp:\Pixel\Internal"));
+        assert_eq!(resolve_typed_path(r"mtp:\Pixel\Internal\..\%x%", base), PathBuf::from(r"mtp:\Pixel\%x%"));
+        assert_eq!(normalize_lexically(Path::new(r"mtp:\Pixel\.\a\..")), PathBuf::from(r"mtp:\Pixel"));
+        // Off a phone to a local folder only; nothing onto it, no whole device.
+        let file = vec![PathBuf::from(r"mtp:\Pixel\Internal\a.jpg")];
+        let local = vec![PathBuf::from(r"C:\work\a.txt")];
+        assert_eq!(archive_transfer_problem(false, &file, base), None);
+        assert!(archive_transfer_problem(true, &file, base).is_some());
+        assert!(archive_transfer_problem(false, &local, Path::new(r"mtp:\Pixel\Internal")).is_some());
+        assert!(archive_transfer_problem(false, &[PathBuf::from(r"mtp:\Pixel")], base).is_some());
+        assert!(archive_transfer_problem(false, &file, &remote::path_of("sftp://u@h", "/x")).is_some());
+        assert_eq!(archive_transfer_problem(false, &[PathBuf::from(r"mtp:\Pixel\Internal")], base), None);
+        assert!(space_root(Path::new(r"mtp:\Pixel\Internal")).is_none());
     }
 }

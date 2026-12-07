@@ -26,7 +26,9 @@ impl App {
         // be edited in place. `bool` = allowed in a zip or tar.
         let refused = match cmd {
             // Files in archives are edited as temp copies (`archive_edit`).
-            Edit | EditNew if remote::is_remote(&self.panel(active).path) => Some(("edit files", false)),
+            Edit | EditNew if remote::is_remote(&self.panel(active).path) || mtp::is_mtp(&self.panel(active).path) => {
+                Some(("edit files", false))
+            }
             Edit => None,
             // A new file in an archive is added, then edited as a temp copy.
             EditNew => Some(("create files", true)),
@@ -221,6 +223,8 @@ impl App {
                 self.drives = rc_platform::roots();
                 self.disk.borrow_mut().clear();
                 let path = self.panel(active).path.clone();
+                // A phone: forget the cached object ids, the folder is read anew.
+                mtp::forget(&path);
                 let labels = read_drive_labels(self.drives.clone());
                 let icons = self.read_drive_icons(self.drives.clone());
                 // The Network list: search the network again.
@@ -228,6 +232,7 @@ impl App {
                 return Task::batch([self.list_in_background(path.clone()), remote_space(&path), labels, icons, net]);
             }
             Network => return self.open_network(active),
+            Devices => return self.open_devices(active),
             QuickFilter => {
                 if self.filter_edit == Some(active) {
                     self.filter_edit = None;

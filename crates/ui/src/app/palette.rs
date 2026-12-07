@@ -122,7 +122,7 @@ pub(super) fn group_of(cmd: Command) -> Group {
         | FocusTerminalRight | FocusTerminalUp | FocusTerminalDown | MoveTerminalLeft | MoveTerminalRight
         | MoveTerminalUp | MoveTerminalDown | ZoomTerminalPane | TerminalZoomIn | TerminalZoomOut | TerminalZoomReset
         | Terminal => Group::Terminal,
-        Connect | Disconnect | Network => Group::Network,
+        Connect | Disconnect | Network | Devices => Group::Network,
         EditConfig | Configuration | CommandPalette | Help | CheckForUpdates | Quit => Group::App,
     }
 }

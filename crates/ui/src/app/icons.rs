@@ -28,6 +28,9 @@ impl App {
         if vfs::is_network(path) {
             return Some(Some(network::globe_icon()));
         }
+        if mtp::is_list(path) || mtp::is_device(path) {
+            return Some(Some(devices::phone_icon()));
+        }
         let kind = net_icon_kind(path)?;
         let key = format!("stock:{kind:?}");
         if let Some(handle) = self.icons.borrow().get(&key) {

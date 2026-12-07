@@ -63,6 +63,19 @@ impl App {
         // On a server: a vanished folder goes up there; a lost connection
         // just says so.
         let path = self.panel(side).path.clone();
+        // On a phone: a vanished folder goes up there; anything else (the
+        // phone unplugged or locked) just says so.
+        if mtp::is_mtp(&path) {
+            let gone = error.contains("Not found");
+            match self.panel(side).parent_nav().filter(|_| gone) {
+                Some(nav) => {
+                    let task = self.start_nav(side, nav);
+                    self.deferred.push(task);
+                }
+                None => self.error(error),
+            }
+            return;
+        }
         if remote::is_remote(&path) {
             let gone = !error.contains("Not connected") && !error.contains("timed out") && !error.contains("in time");
             match self.panel(side).parent_nav().filter(|_| gone) {
@@ -305,6 +318,7 @@ impl App {
                 let was_network = vfs::is_network(&self.panel(side).path);
                 self.panel_mut(side).arrive(&nav, entries);
                 self.after_change();
+                self.devices_arrived(side);
                 if !was_network && vfs::is_network(&self.panel(side).path) {
                     return self.net_arrived();
                 }

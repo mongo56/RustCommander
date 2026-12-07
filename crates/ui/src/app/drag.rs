@@ -391,6 +391,10 @@ impl App {
             self.info("Not for files on a server: copy them to a local folder first (F5)");
             return None;
         }
+        if items.iter().any(|p| mtp::is_mtp(p)) {
+            self.info("Not for files on a phone: copy them to a local folder first (F5)");
+            return None;
+        }
         match vfs::extract_temp_all(&items) {
             Ok(local) => {
                 let folder = local.first().and_then(|p| p.parent()).map(Path::to_path_buf)?;
@@ -408,6 +412,10 @@ impl App {
     pub(in crate::app) fn context_menu(&mut self, side: usize, background: bool) -> Task<Message> {
         if background && remote::is_remote(&self.panel(side).path) {
             self.info("No context menu on a server");
+            return Task::none();
+        }
+        if background && mtp::is_mtp(&self.panel(side).path) {
+            self.info("No context menu on a phone");
             return Task::none();
         }
         if background && vfs::in_archive(&self.panel(side).path) {

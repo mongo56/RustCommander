@@ -247,7 +247,7 @@ pub fn is_archive_name(name: &str) -> bool {
 /// archives the archive is the innermost one (a logical path, e.g.
 /// `a.zip\b.zip`), mounted on the way.
 pub fn split_archive(path: &Path) -> Option<(PathBuf, PathBuf)> {
-    if crate::remote::is_remote(path) {
+    if crate::remote::is_remote(path) || crate::mtp::is_mtp(path) {
         return None;
     }
     let mut archive = PathBuf::new();
@@ -347,16 +347,18 @@ pub(crate) fn on_disk(file: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// True for a path *inside* an archive (not the archive file itself) or on
-/// a server: anything read through a [`Vfs`] other than [`LocalFs`].
+/// True for a path *inside* an archive (not the archive file itself), on
+/// a server or on a phone (`mtp:`): anything read through a [`Vfs`] other
+/// than [`LocalFs`].
 pub fn is_virtual(path: &Path) -> bool {
-    crate::remote::is_remote(path) || split_archive(path).is_some_and(|(_, inner)| !inner.as_os_str().is_empty())
+    crate::remote::is_remote(path) || crate::mtp::is_mtp(path) || split_archive(path).is_some_and(|(_, inner)| !inner.as_os_str().is_empty())
 }
 
-/// True for an archive file, a path inside one or a path on a server:
-/// anything not listed by the local file system.
+/// True for an archive file, a path inside one, a path on a server or on a
+/// phone (`mtp:`, the device list too): anything not listed by the local
+/// file system.
 pub fn in_archive(path: &Path) -> bool {
-    crate::remote::is_remote(path) || split_archive(path).is_some()
+    crate::remote::is_remote(path) || crate::mtp::is_mtp(path) || split_archive(path).is_some()
 }
 
 /// For an archive or a path inside one: whether the archive can be changed
@@ -389,6 +391,9 @@ pub fn inner_path(path: &Path) -> Option<(PathBuf, String)> {
 pub fn open(path: &Path) -> io::Result<Arc<dyn Vfs>> {
     if crate::remote::is_remote(path) {
         return crate::remote::open(path);
+    }
+    if crate::mtp::is_mtp(path) {
+        return crate::mtp::open(path);
     }
     match split_archive(path) {
         Some((file, _)) => Ok(archive(&file)?),
@@ -435,6 +440,9 @@ pub fn is_network(path: &Path) -> bool {
 pub fn folder_label(path: &Path) -> String {
     if is_network(path) {
         return "Network".into();
+    }
+    if crate::mtp::is_list(path) {
+        return "Devices".into();
     }
     if let Some(server) = unc_server_only(path) {
         return format!(r"\\{server}");
@@ -515,9 +523,17 @@ fn share_entry(server: &str, s: rc_platform::Share) -> Entry {
 /// an archive), leaving out hidden entries unless `show_hidden`. A server
 /// alone (`\\server`) lists its shares, with `..` leading to the Network
 /// list (`net:`), which lists the computers known (see [`set_network_hosts`]).
+/// Phones (`mtp:`) are listed by [`crate::mtp`].
 pub fn list(path: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
     if is_network(path) {
         return Ok(list_network());
+    }
+    if crate::mtp::is_mtp(path) {
+        let mut entries = crate::mtp::list(path)?;
+        if !show_hidden {
+            entries.retain(|e| !e.hidden);
+        }
+        return Ok(entries);
     }
     if let Some(server) = unc_server_only(path).filter(|_| cfg!(windows)) {
         let mut entries = list_shares(server)?;
@@ -607,6 +623,9 @@ pub fn try_password(path: &Path, password: &str) -> io::Result<bool> {
 pub fn temp_path(path: &Path) -> PathBuf {
     if let Some((key, remote)) = crate::remote::split(path) {
         return temp_path_in(Path::new(&key), Path::new(remote.trim_start_matches('/')));
+    }
+    if let Some((device, inner)) = crate::mtp::split(path) {
+        return temp_path_in(&crate::mtp::path_of(&device, ""), Path::new(&inner));
     }
     match split_archive(path).filter(|(_, inner)| !inner.as_os_str().is_empty()) {
         Some((file, inner)) => temp_path_in(&file, &inner),

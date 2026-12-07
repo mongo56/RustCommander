@@ -610,6 +610,7 @@ impl App {
             Message::BackgroundTab(side, path, result) => self.add_background_tab(side, path, result),
             Message::Restored(path, result) => self.tab_restored(path, result),
             Message::Net(msg) => return self.net_update(msg),
+            Message::Devices(msg) => return self.devices_update(msg),
             Message::Extracted(result) => {
                 self.status = Some(match result.and_then(|p| launch(&p).map_err(|e| e.to_string())) {
                     Ok(msg) => (msg, Tone::Success),

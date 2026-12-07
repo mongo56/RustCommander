@@ -12,6 +12,7 @@ pub mod duplicates;
 pub mod disk_usage;
 pub mod entry;
 pub mod format;
+pub mod mtp;
 pub mod git_status;
 pub mod fs;
 pub mod ops;

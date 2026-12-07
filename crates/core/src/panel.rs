@@ -441,6 +441,11 @@ impl Panel {
         if vfs::is_network(&self.path) {
             return None;
         }
+        // Phones: up to the device, then the device list (the top).
+        if crate::mtp::is_mtp(&self.path) {
+            let (path, name) = crate::mtp::parent(&self.path)?;
+            return Some(Nav::To { path, focus: Some(name) });
+        }
         let parent = self.path.parent()?.to_path_buf();
         let focus = self.path.file_name().map(|n| n.to_string_lossy().into_owned());
         Some(Nav::To { path: parent, focus })
@@ -452,6 +457,10 @@ impl Panel {
         }
         if vfs::is_net_listing(&self.path) {
             return None;
+        }
+        // On a phone the root is the device (its storages).
+        if let Some((device, inner)) = crate::mtp::split(&self.path) {
+            return (!inner.is_empty()).then(|| Nav::to(crate::mtp::path_of(&device, "")));
         }
         let root = self.path.ancestors().last()?;
         (root != self.path).then(|| Nav::to(root))
@@ -471,8 +480,12 @@ impl Panel {
             EntryKind::Parent => self.parent_nav().map_or(Activated::Nothing, Activated::Navigate),
             EntryKind::Dir => Activated::Navigate(Nav::to(entry.path.clone())),
             // Archives open like folders (also ones inside archives), not
-            // on servers.
-            EntryKind::File if vfs::is_archive_name(&entry.name) && !crate::remote::is_remote(&entry.path) => {
+            // on servers or phones.
+            EntryKind::File
+                if vfs::is_archive_name(&entry.name)
+                    && !crate::remote::is_remote(&entry.path)
+                    && !crate::mtp::is_mtp(&entry.path) =>
+            {
                 Activated::Navigate(Nav::to(entry.path.clone()))
             }
             EntryKind::File => Activated::File(entry.path.clone()),
@@ -1005,6 +1018,25 @@ mod tests {
         assert_eq!(up("net:"), None);
         assert!(Panel::unlisted(r"\\nas").root_nav().is_none());
         assert!(Panel::unlisted("net:").root_nav().is_none());
+    }
+
+    #[test]
+    fn up_and_root_on_a_phone() {
+        let up = |p: &str| match Panel::unlisted(p).parent_nav() {
+            Some(Nav::To { path, focus }) => Some((path, focus)),
+            _ => None,
+        };
+        let root = |p: &str| match Panel::unlisted(p).root_nav() {
+            Some(Nav::To { path, .. }) => Some(path),
+            _ => None,
+        };
+        assert_eq!(up(r"mtp:\Pixel\Internal\DCIM"), Some((PathBuf::from(r"mtp:\Pixel\Internal"), Some("DCIM".into()))));
+        assert_eq!(up(r"mtp:\Pixel\Internal"), Some((PathBuf::from(r"mtp:\Pixel"), Some("Internal".into()))));
+        assert_eq!(up(r"mtp:\Pixel"), Some((PathBuf::from("mtp:"), Some("Pixel".into()))));
+        assert_eq!(up("mtp:"), None);
+        assert_eq!(root(r"mtp:\Pixel\Internal\DCIM"), Some(PathBuf::from(r"mtp:\Pixel")));
+        assert_eq!(root(r"mtp:\Pixel"), None);
+        assert_eq!(root("mtp:"), None);
     }
 
     #[test]

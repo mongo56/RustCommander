@@ -378,6 +378,7 @@ impl App {
             }
         })))
         .push(self.network_button(side))
+        .push(self.devices_button(side))
         .spacing(2);
 
         let width = self.panel_width(side);
@@ -427,6 +428,27 @@ impl App {
         .into()
     }
 
+    /// The phone after the globe: the device list (phones, cameras).
+    fn devices_button(&self, side: usize) -> Element<'_, Message> {
+        let path = &self.panel(side).path;
+        let current = rc_core::mtp::is_list(path) || rc_core::mtp::is_device(path);
+        let phone = image(super::devices::phone_icon()).width(ICON).height(ICON);
+        let button = mouse_area(
+            button(phone)
+                .on_press(Message::Devices(super::devices::DevMsg::Open(side)))
+                .padding([2, 6])
+                .style(theme::drive(current)),
+        )
+        .on_middle_press(Message::Devices(super::devices::DevMsg::OpenTab(side)));
+        tooltip(
+            button,
+            container(text("Phones and cameras").size(12)).padding([3, 8]).style(theme::drag_label),
+            tooltip::Position::Bottom,
+        )
+        .delay(theme::TIP_DELAY)
+        .into()
+    }
+
     /// Current path; click to edit it.
     fn path_bar(&self, side: usize) -> Element<'_, Message> {
         let panel = self.panel(side);
@@ -465,6 +487,9 @@ impl App {
                             None if rc_core::vfs::is_network(&panel.path) => {
                                 let what = if self.net.searching() { "Searching the network\u{2026}" } else { "Network" };
                                 format!("{}  \u{2014} {what}", rc_core::vfs::NETWORK)
+                            }
+                            None if rc_core::mtp::is_list(&panel.path) => {
+                                format!("{}  \u{2014} Phones and cameras", rc_core::mtp::MTP)
                             }
                             None => rc_core::remote::display(&panel.path),
                         },
@@ -1597,6 +1622,8 @@ fn net_listing_count(panel: &Panel) -> Option<String> {
         "computer"
     } else if rc_core::vfs::unc_server_only(&panel.path).is_some() {
         "share"
+    } else if rc_core::mtp::is_list(&panel.path) {
+        "device"
     } else {
         return None;
     };

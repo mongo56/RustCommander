@@ -134,6 +134,8 @@ commands! {
         Disconnect => "cm_FtpDisconnect", "Close the connection of the server shown in the panel", "Disconn";
         /// The Network list in this panel (computers found on the network), searching again.
         Network => "cm_Network", "Show computers and shares on the network", "Network";
+        /// The device list in this panel (`mtp:`: phones and cameras connected by USB).
+        Devices => "cm_Devices", "Show the connected phones and cameras (MTP)", "Devices";
         SelectAll => "cm_SelectAll", "Select all entries", "SelAll";
         DeselectAll => "cm_ClearAll", "Clear the selection", "SelNone";
         Refresh => "cm_RereadSource", "Reread the folder", "Refresh";
