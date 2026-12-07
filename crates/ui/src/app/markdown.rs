@@ -6,12 +6,13 @@
 use super::md_text::MdText;
 use super::viewer::ViewerMsg;
 use super::Message;
+use crate::columns::Columns;
 use crate::scroll_layer::scrolled;
 use crate::theme::{self, filled, hspace, sized_space, vspace, Colors};
 use iced::alignment::Horizontal;
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::text::{LineHeight, Span, Wrapping};
-use iced::widget::{column, container, mouse_area, row, stack, text, Column, Row};
+use iced::widget::{column, container, mouse_area, row, stack, text, Column};
 use iced::{Border, Element, Font, Length, Padding};
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 use std::cell::Cell;
@@ -1149,6 +1150,32 @@ fn table_columns(head: &[Vec<Inline>], rows: &[Vec<Vec<Inline>>]) -> usize {
     head.len().max(rows.iter().map(Vec::len).max().unwrap_or(0))
 }
 
+/// Each of the `n` columns' (minimum, wanted) width in pixels, padding
+/// included: its longest word and its longest cell, at a generous average
+/// glyph width (a bit wider for the bold head). Words are cut at spaces
+/// and after hyphens, where the text can wrap; a very long word (a URL)
+/// counts as at most `MAX_WORD` pixels and breaks inside.
+fn column_widths(head: &[Vec<Inline>], rows: &[Vec<Vec<Inline>>], n: usize) -> Vec<(f32, f32)> {
+    const MAX_WORD: f32 = 320.0;
+    const PAD: f32 = 21.0; // 10 each side, and the column line
+    let glyph = BODY_SIZE * 0.6;
+    let measure = |cell: &[Inline], scale: f32| -> (f32, f32) {
+        let s: String = cell.iter().map(|i| i.text.as_str()).collect();
+        let word = s.split(char::is_whitespace).flat_map(|w| w.split_inclusive('-')).map(|w| w.chars().count()).max().unwrap_or(0);
+        let width = |chars: usize| chars as f32 * glyph * scale;
+        (width(word).min(MAX_WORD), width(s.chars().count()))
+    };
+    (0..n)
+        .map(|k| {
+            let cells = head.get(k).map(|cell| measure(cell, 1.1)).into_iter();
+            let cells = cells.chain(rows.iter().filter_map(|r| r.get(k)).map(|cell| measure(cell, 1.0)));
+            let (word, cell) = cells.fold((0.0f32, 0.0f32), |(a, b), (w, c)| (a.max(w), b.max(c)));
+            // A short column still gets a little room.
+            (word.max(glyph * 3.0) + PAD, cell.max(glyph * 3.0) + PAD)
+        })
+        .collect()
+}
+
 impl Ctx<'_> {
     /// Numbers the next leaf.
     fn take(&self) -> usize {
@@ -1348,7 +1375,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// A grid with thin lines; columns get widths by their longest cell.
+    /// A grid with thin lines; each column is at least as wide as its
+    /// longest word and grows towards its longest cell (see `Columns`).
     /// Each row is a leaf.
     fn table(&self, align: &[Horizontal], head: &[Vec<Inline>], rows: &[Vec<Vec<Inline>>]) -> Element<'static, Message> {
         let c = &self.c;
@@ -1356,17 +1384,11 @@ impl Ctx<'_> {
         if n == 0 {
             return vspace(0).into();
         }
-        let widths: Vec<u16> = (0..n)
-            .map(|k| {
-                let cells = head.get(k).into_iter().chain(rows.iter().filter_map(|r| r.get(k)));
-                let longest = cells.map(|cell| cell.iter().map(|i| i.text.chars().count()).sum::<usize>()).max().unwrap_or(0);
-                longest.clamp(3, 40) as u16
-            })
-            .collect();
+        let cols = column_widths(head, rows, n);
         let line = |cells: &[Vec<Inline>], bold: bool, bg: iced::Color| -> Element<'static, Message> {
             let leaf = self.take();
             let bg = if self.tinted(leaf, cells.iter().all(|cell| text_len(cell) == 0)) { c.cursor } else { bg };
-            let texts = Row::with_children((0..n).map(|k| {
+            let texts = Columns::new(cols.clone(), (0..n).map(|k| {
                 let s = cells
                     .get(k)
                     .map(|cell| spans(cell, c, BODY_SIZE, bold, &self.marks(leaf, k), self.sel_in(leaf, k, text_len(cell))))
@@ -1378,32 +1400,28 @@ impl Ctx<'_> {
                 let cell = self
                     .text(leaf, k, s, BODY_SIZE, c.text)
                     .line_height(1.5)
+                    // A word wider than a squeezed column breaks rather
+                    // than running into the next one.
+                    .wrapping(Wrapping::WordOrGlyph)
                     .width(width)
                     .reach(5.0, Some(10.0))
                     .at(self.marks.select && k < cells.len(), leaf, k);
-                container(cell)
-                    .padding([5, 10])
-                    .width(Length::FillPortion(widths[k]))
-                    .align_x(align)
-                    .into()
-            }))
-            .width(Length::Fill);
+                container(cell).padding([5, 10]).width(Length::Fill).align_x(align).into()
+            }));
             // Column lines: a layer of the row's height over the cells.
-            let lines = Row::with_children((0..n).map(|k| {
-                let w = Length::FillPortion(widths[k]);
+            let lines = Columns::new(cols.clone(), (0..n).map(|k| -> Element<'static, Message> {
                 if k + 1 < n {
                     row![
                         hspace(Length::Fill),
                         container(hspace(1)).width(1).height(Length::Fill).style(filled(c.border))
                     ]
-                    .width(w)
+                    .width(Length::Fill)
                     .height(Length::Fill)
                     .into()
                 } else {
-                    hspace(w).into()
+                    hspace(Length::Fill).into()
                 }
             }))
-            .width(Length::Fill)
             .height(Length::Fill);
             let content = container(stack![texts, lines].width(Length::Fill)).width(Length::Fill).style(filled(bg));
             self.leaf(leaf, content.into(), false)
@@ -1420,6 +1438,22 @@ mod tests {
 
     fn plain(text: &str) -> Inline {
         Inline { text: text.into(), style: Style::default(), link: None }
+    }
+
+    #[test]
+    fn table_columns_fit_their_longest_word() {
+        let head = vec![vec![plain("MAC")], vec![plain("Device")]];
+        let rows = vec![
+            vec![vec![plain("b4:2e:99:3b:47:84")], vec![plain("Home Assistant + AdGuard (Odroid), on the server shelf")]],
+            vec![vec![plain("e4:8d:8c:4a:81:16")], vec![plain("lilygo-controller")]],
+        ];
+        let cols = column_widths(&head, &rows, 2);
+        // The MAC can't wrap: its column's minimum is the whole address;
+        // the device column's is its longest word ("Assistant", "lilygo-").
+        assert!(cols[0].0 >= 17.0 * 8.0 && cols[0].0 == cols[0].1, "{cols:?}");
+        assert!(cols[1].0 < cols[0].0 && cols[1].1 > cols[1].0, "{cols:?}");
+        let w = crate::columns::share(400.0, &cols);
+        assert!(w[0] >= cols[0].0 && w[1] >= cols[1].0, "{w:?}");
     }
 
     #[test]
