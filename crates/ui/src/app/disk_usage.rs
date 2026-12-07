@@ -860,9 +860,9 @@ impl App {
         d.hover = None;
     }
 
-    /// Renders the map as shown (zoomed folder, measure, colours, extension highlight) into a PNG in the
-    /// other panel's folder (or the scanned one when that isn't a local folder), on a worker thread. A
-    /// tree in an archive or on a server needs the other panel on a local folder.
+    /// Asks where to save (Save dialog, starting in the other panel's folder, the scanned one or Pictures),
+    /// then renders the map as shown (zoomed folder, measure, colours, extension highlight) into that PNG on a
+    /// worker thread. Cancelling the dialog does nothing.
     fn du_export(&mut self) -> Task<Message> {
         let other = self.screen.disk_usage_mut().map_or(0, |d| 1 - d.side.min(1));
         let other_path = self.panel(other).path.clone();
@@ -872,36 +872,43 @@ impl App {
         let root = d.root.clone();
         let dir = match () {
             _ if !vfs::in_archive(&other_path) && other_path.is_dir() => other_path,
-            _ if !d.is_virtual() => root.clone(),
-            _ => {
-                let msg = "To save the map, open a local folder in the other panel (it goes there)";
-                d.note = Some((msg.to_owned(), Tone::Info));
-                return Task::none();
-            }
+            _ if !d.is_virtual() && root.is_dir() => root.clone(),
+            _ => rc_platform::home_dir().map(|h| h.join("Pictures")).filter(|p| p.is_dir()).unwrap_or_default(),
         };
-        d.note = Some(("Saving the map\u{2026}".to_owned(), Tone::Info));
+        let zoom = if (zoom as usize) < tree.nodes.len() { zoom } else { ROOT };
+        let name = if zoom == ROOT {
+            root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            tree.node(zoom).name.to_string()
+        };
+        let suggested = suggested_export_name(&name);
         let bg = color_rgba(theme::c().panel);
-        Task::perform(
-            async move {
-                let (tx, rx) = iced::futures::channel::oneshot::channel();
-                std::thread::spawn(move || {
-                    let zoom = if (zoom as usize) < tree.nodes.len() { zoom } else { ROOT };
-                    let name = if zoom == ROOT {
-                        root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-                    } else {
-                        tree.node(zoom).name.to_string()
-                    };
-                    let mut tiles = Vec::new();
-                    let rect = Rect::new(0.0, 0.0, EXPORT_W as f32, EXPORT_H as f32);
-                    treemap::layout(&tree, zoom, rect, MAP_MIN_PX, &mut tiles);
-                    let paints = map_paints(&tree, &tiles, &ext_colors, ext_sel, bg);
-                    let pixels = rasterize(&paints, EXPORT_W, EXPORT_H, bg);
-                    let _ = tx.send(export_png(&dir, &name, &pixels));
-                });
-                rx.await.unwrap_or_else(|_| Err("the export stopped".to_owned()))
-            },
-            |r| Message::DiskUsage(DuMsg::Exported(r)),
-        )
+        let mut data = Some((tree, ext_colors));
+        // The dialog blocks the main thread like the context menus do; nothing is written when it is cancelled.
+        window::run(self.main_window, move |handle| {
+            rc_platform::save_file_dialog(native_handle(handle), &dir, &suggested, ("PNG image (*.png)", "*.png"), "png")
+        })
+        .then(move |path| {
+            let (Some(path), Some((tree, ext_colors))) = (path, data.take()) else { return Task::none() };
+            Task::perform(
+                async move {
+                    let (tx, rx) = iced::futures::channel::oneshot::channel();
+                    std::thread::spawn(move || {
+                        let mut tiles = Vec::new();
+                        let rect = Rect::new(0.0, 0.0, EXPORT_W as f32, EXPORT_H as f32);
+                        treemap::layout(&tree, zoom, rect, MAP_MIN_PX, &mut tiles);
+                        let paints = map_paints(&tree, &tiles, &ext_colors, ext_sel, bg);
+                        let pixels = rasterize(&paints, EXPORT_W, EXPORT_H, bg);
+                        let result = encode_png(&pixels, EXPORT_W, EXPORT_H).and_then(|data| {
+                            std::fs::write(&path, data).map(|_| path.clone()).map_err(|e| e.to_string())
+                        });
+                        let _ = tx.send(result);
+                    });
+                    rx.await.unwrap_or_else(|_| Err("the export stopped".to_owned()))
+                },
+                |r| Message::DiskUsage(DuMsg::Exported(r)),
+            )
+        })
     }
 
     fn du_toggle_measure(&mut self) {
@@ -1660,16 +1667,33 @@ fn encode_png(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// `treemap-<name>-<stamp><suffix>.png` for an already cleaned `name`.
+fn default_export_name(name: &str, stamp: &str, suffix: &str) -> String {
+    format!("treemap-{name}-{stamp}{suffix}.png")
+}
+
+/// The folder's name made safe for a file name (`map` when empty).
+fn clean_export_name(name: &str) -> String {
+    let name: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
+    if name.trim().is_empty() { "map".to_owned() } else { name.trim().to_owned() }
+}
+
+/// The name the Save dialog starts with.
+fn suggested_export_name(name: &str) -> String {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    default_export_name(&clean_export_name(name), &stamp, "")
+}
+
 /// Writes `treemap-<name>-<yyyymmdd-hhmmss>.png` into `dir` (never over an existing file).
+#[cfg(test)]
 fn export_png(dir: &Path, name: &str, pixels: &[u8]) -> Result<PathBuf, String> {
     use std::io::Write;
     let data = encode_png(pixels, EXPORT_W, EXPORT_H)?;
-    let name: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
-    let name = if name.trim().is_empty() { "map" } else { name.trim() };
+    let name = clean_export_name(name);
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     for n in 0..100 {
         let suffix = if n == 0 { String::new() } else { format!("-{n}") };
-        let path = dir.join(format!("treemap-{name}-{stamp}{suffix}.png"));
+        let path = dir.join(default_export_name(&name, &stamp.to_string(), &suffix));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut f) => {
                 return f.write_all(&data).and_then(|_| f.flush()).map(|_| path.clone()).map_err(|e| {
