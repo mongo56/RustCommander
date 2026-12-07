@@ -12,6 +12,7 @@ mod file_dialog;
 mod fileid;
 mod dead_key;
 mod flash;
+pub mod mtp;
 pub mod net_discover;
 mod netuse;
 mod process_info;
@@ -47,6 +48,8 @@ pub use virtual_clip::{VirtualFiles, VirtualItem};
 mod virtual_drop;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod wpd;
 
 /// An RGBA icon bitmap (straight alpha).
 #[derive(Debug, Clone)]
