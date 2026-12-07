@@ -193,6 +193,9 @@ pub struct App {
     split: f32,
     /// Share of the height the disk usage tool's list gets (Ctrl+Up / Ctrl+Down there).
     du_split: f32,
+    /// The divider between its list and map is dragged: mouse y (known from
+    /// the first move) and `du_split` when pressed.
+    du_drag: Option<(Option<f32>, f32)>,
     /// The divider between the panels is being dragged.
     split_drag: bool,
     /// When the divider was last pressed (double click resets it).
@@ -817,6 +820,7 @@ impl App {
             mouse: Point::ORIGIN,
             split: session.as_ref().map_or(0.5, |s| s.split).clamp(0.0, 1.0),
             du_split: session.as_ref().map_or(disk_usage::DU_DEFAULT_SPLIT, |s| disk_usage::du_clamp_split(s.du_split)),
+            du_drag: None,
             split_drag: false,
             split_click: None,
             split_ghost: None,
@@ -978,6 +982,7 @@ impl App {
         if self.drag.is_some()
             || self.sweep.is_some()
             || self.split_drag
+            || self.du_drag.is_some()
             || self.term_drop_drag
             || self.column_drag.is_some()
             || self.viewer_tracks_mouse()

@@ -214,6 +214,7 @@ impl App {
                     }
                 }
                 self.column_dragged(position.x);
+                self.du_divider_dragged(position.y);
                 self.term_drop_dragged(position.y);
                 self.tree_mouse_moved();
                 let pan = self.viewer_mouse_moved();
@@ -252,6 +253,7 @@ impl App {
                     self.sync_grids();
                 }
                 self.column_drag = None;
+                self.du_drag = None;
                 self.term_drop_drag = false;
                 if !right {
                     self.viewer_release();

@@ -58,6 +58,11 @@ fn du_portions(ratio: f32) -> (u16, u16) {
     let top = (du_clamp_split(ratio) * 1000.0).round() as u16;
     (top, 1000 - top)
 }
+/// The list's share after the divider moved `dy` pixels from where it was
+/// pressed (share `start`), with `avail` pixels shared between list and map.
+fn du_split_dragged(start: f32, dy: f32, avail: f32) -> f32 {
+    du_clamp_split(start + dy / avail.max(1.0))
+}
 /// Width of the extension list.
 const EXT_W: f32 = 320.0;
 const EXT_SWATCH: f32 = 10.0;
@@ -345,6 +350,8 @@ pub enum DuMsg {
     GoTo,
     Rescan,
     Close,
+    /// Press on the divider between the list and the map: start dragging it.
+    DividerPress,
     /// Treemap PNG written (the path) or failed (the message).
     Exported(Result<PathBuf, String>),
 }
@@ -1029,8 +1036,18 @@ impl App {
                 });
             }
             DuMsg::Close => self.close_disk_usage(),
+            DuMsg::DividerPress => self.du_drag = Some((None, self.du_split)),
         }
         Task::none()
+    }
+
+    /// Mouse moved to window y while the divider is dragged: the list gets
+    /// the share the divider's move gives it.
+    pub(super) fn du_divider_dragged(&mut self, y: f32) {
+        if let Some((y0, start)) = &mut self.du_drag {
+            let (y0, start) = (*y0.get_or_insert(y), *start);
+            self.du_split = du_split_dragged(start, y - y0, self.window_height - DU_CHROME_H);
+        }
     }
 
     /// Keys of `disk_usage_key`, for the F1 help. Keep in sync.
@@ -1390,7 +1407,11 @@ impl App {
 
         let list = column![list_header, list].width(Length::Fill);
         let top = row![list, exts].spacing(1).height(Length::FillPortion(du_portions(self.du_split).0));
-        container(column![header, top, map, footer])
+        let line = container(sized_space(Length::Fill, 1.0)).style(filled(colors.border));
+        let divider = mouse_area(container(line).width(Length::Fill).padding([2, 0]))
+            .on_press(Message::DiskUsage(DuMsg::DividerPress))
+            .interaction(mouse::Interaction::ResizingVertically);
+        container(column![header, top, divider, map, footer])
             .width(Length::Fill)
             .height(Length::Fill)
             .style(filled(colors.bg))
@@ -1962,6 +1983,10 @@ mod tests {
         assert_eq!(du_portions(0.3), (300, 700));
         assert_eq!(du_portions(-4.0), (200, 800));
         assert_eq!(du_portions(9.0), (800, 200));
+        assert_eq!(du_split_dragged(0.5, 100.0, 500.0), 0.7);
+        assert_eq!(du_split_dragged(0.5, -1000.0, 500.0), 0.2);
+        assert_eq!(du_split_dragged(0.5, 1000.0, 500.0), 0.8);
+        assert_eq!(du_split_dragged(0.5, 10.0, 0.0), 0.8);
     }
 
     /// root(0) -> a(1) [a1(3), a2(4) -> x(6)], b(2) [b1(5)]; files are leaves.
