@@ -80,6 +80,9 @@ pub struct Config {
     pub terminal_dropdown_push: bool,
     /// The drop-down terminal slides down and up (off: it appears at once).
     pub terminal_dropdown_slide: bool,
+    /// Closing the detached terminal window ends its terminals (asking
+    /// first while programs run); off: it puts them back in the main window.
+    pub terminal_window_close_ends: bool,
     /// Edge of the thumbnail view's pictures in pixels (Ctrl+Shift+F5);
     /// 0 = the default, see [`Config::thumbnail_size`].
     pub thumbnail_size: u32,
@@ -179,6 +182,7 @@ impl Default for Config {
             terminal_bold_is_bright: false,
             terminal_bell_flash: true,
             terminal_dropdown_push: false,
+            terminal_window_close_ends: false,
             terminal_dropdown_slide: true,
             thumbnail_size: 0,
             keys: BTreeMap::new(),
@@ -612,6 +616,11 @@ fn template(editor: &str, compare: CompareState) -> String {
          # The drop-down terminal slides; false = it appears and goes at once.\n\
          terminal_dropdown_slide = true\n\
          \n\
+         # The terminal tab bar's Window button moves the terminals into a window of\n\
+         # their own. Closing that window puts them back in the main window; true =\n\
+         # it ends them (asking first while a program runs).\n\
+         terminal_window_close_ends = false\n\
+         \n\
          # Show hidden and system files at the first start (Ctrl+H toggles them per tab).\n\
          show_hidden = false\n\
          \n\
@@ -898,6 +907,8 @@ key = \"F7\"
         assert!(parse(&template("", CompareState::default())).unwrap().terminal_bell_flash);
         assert!(!config.terminal_dropdown_push && config.terminal_dropdown_slide);
         assert!(parse("terminal_dropdown_push = true").unwrap().terminal_dropdown_push);
+        assert!(!config.terminal_window_close_ends);
+        assert!(parse("terminal_window_close_ends = true").unwrap().terminal_window_close_ends);
         assert!(!parse("terminal_dropdown_slide = false").unwrap().terminal_dropdown_slide);
         let template = parse(&template("", CompareState::default())).unwrap();
         assert!(!template.terminal_dropdown_push && template.terminal_dropdown_slide);

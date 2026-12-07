@@ -60,7 +60,7 @@ with a modern, minimalist look. Written in Rust with [iced](https://iced.rs).
 **Built-in terminal (F9)**
 - PowerShell 7 if installed, else Windows PowerShell (or any shell you set), in a ConPTY, started in the current folder
 - Several terminals: a sidebar on the right switches between Files and the terminals; while the files are shown it collapses to a thin strip over the panels
-- In a window of its own: the tab bar's Window button (or `cm_DetachTerminal` in the command palette) moves all terminals into a second window, e.g. for another monitor; F9 or the key left of 1 then switch between the two windows, and Dock or closing that window puts the terminals back
+- In a window of its own: the tab bar's Window button (or `cm_DetachTerminal` in the command palette) moves all terminals into a second window, e.g. for another monitor; F9 or the key left of 1 then switch between the two windows, and Dock or closing that window puts the terminals back (or ends them: setting). It has its own taskbar button and icon, opens where it was last, and after a restart the first terminal opens there again if it was detached at quit
 - Split panes in each entry (Ctrl+Shift+E right, Ctrl+Shift+O down): focus with Alt+Shift+arrows, rearrange with Ctrl+Alt+Shift+arrows, zoom one pane with Ctrl+Shift+Z, drag the dividers
 - Themed colours (`[terminal_colors]` overrides), blinking cursor, Cascadia Mono built in with real bold and italic, underline styles; block, box and Powerline characters drawn as shapes so they join without seams
 - Zoom per terminal (Ctrl+mouse wheel, Ctrl+Plus/Minus/0); font and size settings (`terminal_font`, `terminal_font_size`)

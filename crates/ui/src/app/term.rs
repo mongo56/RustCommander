@@ -397,6 +397,8 @@ pub enum TermMsg {
     Detach,
     /// Files were dropped on the detached terminal window (`window_event`).
     WindowDrop,
+    /// Where the detached terminal window is (read before it closes).
+    WindowPlaced(Option<rc_platform::Placement>),
 }
 
 /// What the mouse did in the grid; cells are viewport positions.
@@ -3348,6 +3350,11 @@ impl App {
             TermMsg::Show(None) => self.hide_any_term(),
             TermMsg::Detach => return self.toggle_detach(),
             TermMsg::WindowDrop => return self.window_drop(),
+            TermMsg::WindowPlaced(place) => {
+                if place.is_some() {
+                    self.term_win_place = place;
+                }
+            }
             TermMsg::New => return self.new_term(),
             TermMsg::Full(true) => {
                 if let Some(id) = self.shown_term() {

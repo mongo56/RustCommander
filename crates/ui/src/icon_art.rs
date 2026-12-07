@@ -34,17 +34,19 @@ const fn hex(v: u32) -> [f32; 3] {
     [((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0]
 }
 
+const BG: RoundRect = rr(0.03, 0.03, 0.97, 0.97, 0.2);
+const BACK: [f32; 3] = hex(0x1d2021);
+const PANEL: [f32; 3] = hex(0x282828);
+const LINE: [f32; 3] = hex(0x665c54);
+const ACCENT: [f32; 3] = hex(0xfabd2f);
+const FG: [f32; 3] = hex(0xebdbb2);
+
 /// Colour of one sample point, or `None` for transparent. `framed` adds a
 /// dark margin around the panels instead of letting them fill the square.
 fn sample(x: f32, y: f32, framed: bool) -> Option<[f32; 3]> {
-    const BG: RoundRect = rr(0.03, 0.03, 0.97, 0.97, 0.2);
     const LEFT: RoundRect = rr(0.12, 0.14, 0.49, 0.86, 0.05);
     const RIGHT: RoundRect = rr(0.51, 0.14, 0.88, 0.86, 0.05);
     const CURSOR: RoundRect = rr(0.15, 0.44, 0.46, 0.53, 0.02);
-    const BACK: [f32; 3] = hex(0x1d2021);
-    const PANEL: [f32; 3] = hex(0x282828);
-    const LINE: [f32; 3] = hex(0x665c54);
-    const ACCENT: [f32; 3] = hex(0xfabd2f);
 
     if !BG.contains(x, y) {
         return None;
@@ -69,12 +71,48 @@ fn sample(x: f32, y: f32, framed: bool) -> Option<[f32; 3]> {
     Some(BACK)
 }
 
-/// The icon at `size` × `size` pixels, RGBA, anti-aliased.
-pub fn rgba(size: u32) -> Vec<u8> {
-    render(size, true)
+/// Distance from (x, y) to the segment (x0, y0)-(x1, y1).
+fn segment_distance(x: f32, y: f32, (x0, y0): (f32, f32), (x1, y1): (f32, f32)) -> f32 {
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let t = (((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    let (px, py) = (x0 + t * dx - x, y0 + t * dy - y);
+    (px * px + py * py).sqrt()
 }
 
-fn render(size: u32, framed: bool) -> Vec<u8> {
+/// The terminal window's icon: the same dark square holding one wide pane
+/// with a yellow `>` prompt and a light `_` cursor.
+fn terminal_sample(x: f32, y: f32) -> Option<[f32; 3]> {
+    const PANE: RoundRect = rr(0.12, 0.14, 0.88, 0.86, 0.05);
+    const CURSOR: RoundRect = rr(0.47, 0.61, 0.73, 0.69, 0.02);
+    const STROKE: f32 = 0.05;
+    if !BG.contains(x, y) {
+        return None;
+    }
+    if !PANE.contains(x, y) {
+        return Some(BACK);
+    }
+    let tip = (0.42, 0.5);
+    if segment_distance(x, y, (0.24, 0.32), tip) < STROKE || segment_distance(x, y, tip, (0.24, 0.68)) < STROKE {
+        return Some(ACCENT);
+    }
+    if CURSOR.contains(x, y) {
+        return Some(FG);
+    }
+    Some(PANEL)
+}
+
+/// The icon at `size` × `size` pixels, RGBA, anti-aliased.
+pub fn rgba(size: u32) -> Vec<u8> {
+    render(size, |x, y| sample(x, y, true))
+}
+
+/// The terminal window's icon (`terminal_sample`), like [`rgba`].
+#[allow(dead_code)] // build.rs includes this file but embeds only the main icon
+pub fn terminal_rgba(size: u32) -> Vec<u8> {
+    render(size, terminal_sample)
+}
+
+fn render(size: u32, sample: impl Fn(f32, f32) -> Option<[f32; 3]>) -> Vec<u8> {
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     let n = (SS * SS) as f32;
     for py in 0..size {
@@ -84,7 +122,7 @@ fn render(size: u32, framed: bool) -> Vec<u8> {
                 for sx in 0..SS {
                     let x = (px as f32 + (sx as f32 + 0.5) / SS as f32) / size as f32;
                     let y = (py as f32 + (sy as f32 + 0.5) / SS as f32) / size as f32;
-                    if let Some(c) = sample(x, y, framed) {
+                    if let Some(c) = sample(x, y) {
                         acc[0] += c[0];
                         acc[1] += c[1];
                         acc[2] += c[2];
@@ -163,14 +201,15 @@ mod tests {
         out
     }
 
-    /// Writes the icon at several sizes into the folder named by `ICON_OUT_DIR`.
+    /// Writes the icons at several sizes into the folder named by `ICON_OUT_DIR`.
     #[test]
     #[ignore]
     fn write_pngs() {
         let dir = std::path::PathBuf::from(std::env::var("ICON_OUT_DIR").expect("set ICON_OUT_DIR"));
         for size in [16, 32, 48, 256] {
-            std::fs::write(dir.join(format!("icon-{size}.png")), png(size, &render(size, false))).unwrap();
-            std::fs::write(dir.join(format!("framed-{size}.png")), png(size, &render(size, true))).unwrap();
+            std::fs::write(dir.join(format!("icon-{size}.png")), png(size, &render(size, |x, y| sample(x, y, false)))).unwrap();
+            std::fs::write(dir.join(format!("framed-{size}.png")), png(size, &rgba(size))).unwrap();
+            std::fs::write(dir.join(format!("terminal-{size}.png")), png(size, &terminal_rgba(size))).unwrap();
         }
     }
 }

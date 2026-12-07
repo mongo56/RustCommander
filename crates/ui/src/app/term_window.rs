@@ -28,6 +28,9 @@ fn first_size(main: Size) -> Size {
 
 const MIN_SIZE: Size = Size { width: 400.0, height: 200.0 };
 
+/// The detached window's AppUserModelID: a taskbar button of its own.
+const APP_ID: &str = "RustCommander.Terminal";
+
 impl App {
     /// The window terminals are drawn in has the focus (the detached one
     /// while detached, else the main window).
@@ -52,6 +55,7 @@ impl App {
             return self.dock_term();
         }
         self.leave_edits();
+        self.term_detach_next = false;
         let mut task = Task::none();
         if self.terms.is_empty() {
             task = self.new_term();
@@ -72,10 +76,12 @@ impl App {
         self.term_slide = None;
         self.term_drop_keys = false;
         let size = first_size(Size::new(self.window_width, self.window_height));
+        // Hidden until it has its taskbar button and its place.
         let (id, open) = window::open(window::Settings {
             size,
             min_size: Some(MIN_SIZE),
-            icon: crate::icon::window_icon(),
+            visible: false,
+            icon: crate::icon::terminal_icon(),
             #[cfg(windows)]
             platform_specific: window::settings::platform::PlatformSpecific {
                 corner_preference: window::settings::platform::CornerPreference::Round,
@@ -88,7 +94,29 @@ impl App {
         self.term_win = Some(TermWindow { id, term, size, focused: false });
         self.focus_term(term);
         self.sync_term_visible();
-        Task::batch([task, open.discard()])
+        let place = self.term_win_place;
+        let shown = open.then(move |id| {
+            let own_button =
+                window::run(id, |h| rc_platform::set_window_app_id(crate::app::native_handle(h), APP_ID)).discard();
+            let show = match place {
+                Some(p) => crate::app::restore_window(id, p),
+                None => window::set_mode(id, window::Mode::Windowed),
+            };
+            own_button.chain(show).chain(window::gain_focus(id))
+        });
+        Task::batch([task, shown])
+    }
+
+    /// Reads where window `id` (the detached one) is, for the session.
+    pub(in crate::app) fn read_term_win_place(&self, id: window::Id) -> Task<Message> {
+        window::run(id, |h| rc_platform::window_placement(crate::app::native_handle(h)))
+            .map(|place| Message::Term(TermMsg::WindowPlaced(place)))
+    }
+
+    /// Closes the detached window `id` (its place is kept first); the main
+    /// window gets the focus.
+    fn close_term_window(&self, id: window::Id) -> Task<Message> {
+        self.read_term_win_place(id).chain(window::close(id)).chain(window::gain_focus(self.main_window))
     }
 
     /// The terminals back into the main window (shown in the whole window
@@ -100,18 +128,22 @@ impl App {
         } else {
             self.sync_term_visible();
         }
-        Task::batch([window::close(w.id), window::gain_focus(self.main_window)])
+        self.close_term_window(w.id)
     }
 
     /// After every update: the detached window closes with its last
     /// terminal, and is raised when something was shown in it.
     pub(in crate::app) fn after_update(&mut self, task: Task<Message>) -> Task<Message> {
         let raise = std::mem::take(&mut self.raise_term_win);
+        // Detached at the last quit: the first terminal goes into its own window.
+        if self.term_detach_next && self.term_win.is_none() && !self.terms.is_empty() {
+            return Task::batch([task, self.toggle_detach()]);
+        }
         let Some(w) = &self.term_win else { return task };
         if self.terms.is_empty() {
             let id = w.id;
             self.term_win = None;
-            return Task::batch([task, window::close(id), window::gain_focus(self.main_window)]);
+            return Task::batch([task, self.close_term_window(id)]);
         }
         if raise && !w.focused {
             return Task::batch([task, window::gain_focus(w.id)]);
@@ -155,6 +187,11 @@ impl App {
                 self.sync_term_focus();
             }
             Message::Resized(size) if size.width > 0.0 && size.height > 0.0 => w.size = size,
+            Message::CloseRequested if self.config.terminal_window_close_ends => {
+                // Asks first while programs run; the window goes with the last one.
+                let ids = self.terms.iter().map(|t| t.id).collect();
+                self.request_close_terms(ids);
+            }
             Message::CloseRequested => return self.dock_term(),
             // Paths dropped on it are typed into the terminal; one drop sends
             // an event per file: type them together once they're all in.
@@ -200,8 +237,8 @@ impl App {
     pub fn window_title(&self, id: window::Id) -> String {
         match &self.term_win {
             Some(w) if w.id == id => match self.term(w.term).map(super::drop::tab_label) {
-                Some(label) => format!("{label} - RustCommander"),
-                None => "Terminal - RustCommander".to_owned(),
+                Some(label) => format!("{label} - RustCommander Terminal"),
+                None => "RustCommander Terminal".to_owned(),
             },
             _ => "RustCommander".to_owned(),
         }

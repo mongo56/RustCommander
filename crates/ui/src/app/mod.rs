@@ -298,6 +298,11 @@ pub struct App {
     term_win_dropped: Vec<PathBuf>,
     /// A terminal was shown in it: raise it after this update.
     raise_term_win: bool,
+    /// Where it was last (session): it opens there again.
+    term_win_place: Option<rc_platform::Placement>,
+    /// The terminals were detached at the last quit (session): the first
+    /// terminal started goes into its own window (`after_update`).
+    term_detach_next: bool,
     /// (folder, name): put the cursor on `name` once a background listing
     /// of `folder` arrives (after a job on a server).
     focus_after_listing: Vec<(PathBuf, String)>,
@@ -845,6 +850,8 @@ impl App {
             term_win: None,
             term_win_dropped: Vec::new(),
             raise_term_win: false,
+            term_win_place: session.as_ref().and_then(|s| s.terminal_window).map(Into::into),
+            term_detach_next: session.as_ref().is_some_and(|s| s.terminal_detached),
             term_drop_keys: false,
             term_drop_h: session.as_ref().and_then(|s| s.terminal_drop).map_or(term::DROP_DEFAULT_H, term::drop_clamp_h),
             term_slide: None,
@@ -4025,6 +4032,8 @@ impl App {
             skipped_update: self.skipped_update.clone(),
             terminal_zoom: self.term_zoom,
             terminal_drop: (self.term_drop_h != term::DROP_DEFAULT_H).then_some(self.term_drop_h),
+            terminal_window: self.term_win_place.map(Into::into),
+            terminal_detached: self.term_win.is_some() || self.term_detach_next,
             panel_zoom: self.panel_zoom,
             hide_markdown_toc: !self.md_toc,
             split: self.split,
@@ -4140,7 +4149,12 @@ impl App {
     /// (`Message::Quit`).
     fn quit(&self) -> Task<Message> {
         self.net.cancel();
-        window::run(self.main_window, |h| rc_platform::window_placement(native_handle(h))).map(Message::Quit)
+        let main = window::run(self.main_window, |h| rc_platform::window_placement(native_handle(h))).map(Message::Quit);
+        // The detached terminal window's place first, for the session.
+        match &self.term_win {
+            Some(w) => self.read_term_win_place(w.id).chain(main),
+            None => main,
+        }
     }
 
     /// After a folder on drive `path` listed: reads that drive's icon again

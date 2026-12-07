@@ -16,6 +16,7 @@ mod netuse;
 mod process_info;
 mod rename;
 mod shares;
+mod taskbar;
 mod terminals;
 pub use attrib::set_file_attributes;
 pub use editors::{detect_editors, pick_program, FoundEditor};
@@ -26,6 +27,7 @@ pub use netuse::{connect_share, is_logon_code, share_error, share_root, ShareErr
 pub use process_info::{foreground_child, process_cwd, raise_console_hosts, raise_own_priority, resource_note};
 pub use rename::rename_no_replace;
 pub use shares::{shares, Share};
+pub use taskbar::set_window_app_id;
 pub use terminals::{detect_terminals, find_pwsh, FoundTerminal};
 #[cfg(windows)]
 mod clipboard_win;

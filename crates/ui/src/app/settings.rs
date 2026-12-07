@@ -185,23 +185,24 @@ impl Page {
 }
 
 /// Rows of the General page.
-const GENERAL_ROWS: usize = 17;
+const GENERAL_ROWS: usize = 18;
 const ROW_EDITOR: usize = 0;
 const ROW_TERMINAL: usize = 1;
 const ROW_SHELL: usize = 2;
 const ROW_DROP_PUSH: usize = 3;
 const ROW_DROP_SLIDE: usize = 4;
-const ROW_MARKDOWN: usize = 5;
-const ROW_SCRIPTS: usize = 6;
-const ROW_HIDDEN: usize = 7;
-const ROW_GIT: usize = 8;
-const ROW_TREE: usize = 9;
-const ROW_FKEYS: usize = 10;
-const ROW_UPDATES: usize = 11;
-const ROW_RENDER: usize = 12;
-/// Compare options 0..3 (`toggle_compare_option`) are rows 13..16.
-const ROW_COMPARE: usize = 13;
-const ROW_CONFIG: usize = 16;
+const ROW_TERM_WIN_CLOSE: usize = 5;
+const ROW_MARKDOWN: usize = 6;
+const ROW_SCRIPTS: usize = 7;
+const ROW_HIDDEN: usize = 8;
+const ROW_GIT: usize = 9;
+const ROW_TREE: usize = 10;
+const ROW_FKEYS: usize = 11;
+const ROW_UPDATES: usize = 12;
+const ROW_RENDER: usize = 13;
+/// Compare options 0..3 (`toggle_compare_option`) are rows 14..17.
+const ROW_COMPARE: usize = 14;
+const ROW_CONFIG: usize = 17;
 
 /// Label and description of each General row, by `ROW_*` (shown, and searched by the filter).
 /// The text rows (editor, terminal, shell) show `TEXT_SUMMARY` with this in a tooltip.
@@ -217,6 +218,10 @@ const GENERAL_TEXT: [(&str, &str); GENERAL_ROWS] = [
         "The terminal that the key left of 1 slides down moves the panels down; off = it covers their top part",
     ),
     ("Drop-down slides", "The drop-down terminal slides down and up; off = it appears and goes at once"),
+    (
+        "Closing ends the terminals",
+        "Closing the terminal window ends them, asking first while a program runs; off = they go back to the main window",
+    ),
     ("Markdown in the viewer", "Open Markdown files (.md) in the internal viewer, shown rendered; off = the default app"),
     (
         "Run scripts in terminal",
@@ -251,9 +256,10 @@ const TEXT_SUMMARY: [&str; 3] = [
 ];
 
 /// The General page's headings and their rows (in `ROW_*` order); a heading shows while one of its rows does.
-const GENERAL_GROUPS: [(&str, std::ops::Range<usize>); 7] = [
+const GENERAL_GROUPS: [(&str, std::ops::Range<usize>); 8] = [
     ("Programs", ROW_EDITOR..ROW_DROP_PUSH),
-    ("Drop-down terminal (the key left of 1)", ROW_DROP_PUSH..ROW_MARKDOWN),
+    ("Drop-down terminal (the key left of 1)", ROW_DROP_PUSH..ROW_TERM_WIN_CLOSE),
+    ("Terminal window (the terminal tab bar's Window button)", ROW_TERM_WIN_CLOSE..ROW_MARKDOWN),
     ("Opening files", ROW_MARKDOWN..ROW_HIDDEN),
     ("Panels", ROW_HIDDEN..ROW_UPDATES),
     ("Startup and display", ROW_UPDATES..ROW_COMPARE),
@@ -299,6 +305,7 @@ pub enum SettingsMsg {
     ScriptsInTerminal(bool),
     DropPush(bool),
     DropSlide(bool),
+    TermWinCloseEnds(bool),
     GitStatus(bool),
     ShowFkeys(bool),
     HotlistTree(bool),
@@ -598,6 +605,9 @@ impl App {
                 ROW_SHELL => Task::batch([operation::focus(shell_id()), operation::move_cursor_to_end(shell_id())]),
                 ROW_DROP_PUSH => self.settings_update(SettingsMsg::DropPush(!self.config.terminal_dropdown_push)),
                 ROW_DROP_SLIDE => self.settings_update(SettingsMsg::DropSlide(!self.config.terminal_dropdown_slide)),
+                ROW_TERM_WIN_CLOSE => {
+                    self.settings_update(SettingsMsg::TermWinCloseEnds(!self.config.terminal_window_close_ends))
+                }
                 ROW_MARKDOWN => self.settings_update(SettingsMsg::MarkdownViewer(!self.config.markdown_in_viewer)),
                 ROW_SCRIPTS => {
                     self.settings_update(SettingsMsg::ScriptsInTerminal(!self.config.run_scripts_in_terminal))
@@ -773,6 +783,11 @@ impl App {
                 s.row[0] = ROW_DROP_SLIDE;
                 let state = if on { "slides" } else { "appears at once" };
                 self.settings_write(&[Edit::Flag("terminal_dropdown_slide", on)], format!("The drop-down terminal {state}"));
+            }
+            SettingsMsg::TermWinCloseEnds(on) => {
+                s.row[0] = ROW_TERM_WIN_CLOSE;
+                let state = if on { "ends its terminals" } else { "puts them back in the main window" };
+                self.settings_write(&[Edit::Flag("terminal_window_close_ends", on)], format!("Closing the terminal window {state}"));
             }
             SettingsMsg::ScriptsInTerminal(on) => {
                 s.row[0] = ROW_SCRIPTS;
@@ -1368,6 +1383,11 @@ impl App {
                         ROW_DROP_SLIDE => {
                             vec![flag(r, cfg.terminal_dropdown_slide, SettingsMsg::DropSlide(!cfg.terminal_dropdown_slide))]
                         }
+                        ROW_TERM_WIN_CLOSE => vec![flag(
+                            r,
+                            cfg.terminal_window_close_ends,
+                            SettingsMsg::TermWinCloseEnds(!cfg.terminal_window_close_ends),
+                        )],
                         ROW_MARKDOWN => vec![flag(r, cfg.markdown_in_viewer, SettingsMsg::MarkdownViewer(!cfg.markdown_in_viewer))],
                         ROW_SCRIPTS => vec![flag(
                             r,

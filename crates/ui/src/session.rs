@@ -62,6 +62,14 @@ pub struct Session {
     /// at its bottom edge); `None` = the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_drop: Option<f32>,
+    /// Where the detached terminal window was last (`DetachTerminal`); it
+    /// opens there again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_window: Option<WindowState>,
+    /// The terminals were in their own window at quit: the next terminal
+    /// opened after a start goes there too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminal_detached: bool,
     /// Text size steps the panels' file lists are zoomed by (Ctrl++ / Ctrl+-,
     /// Ctrl+wheel over the panels).
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -231,6 +239,8 @@ mod tests {
             skipped_update: Some("0.9.1".into()),
             terminal_zoom: -2,
             terminal_drop: Some(0.625),
+            terminal_window: Some(WindowState { left: 1300, top: 100, right: 2200, bottom: 550, maximized: false }),
+            terminal_detached: true,
             panel_zoom: 3,
             hide_markdown_toc: true,
             split: 0.3,
@@ -251,6 +261,10 @@ mod tests {
         assert_eq!(back.recent_commands, session.recent_commands);
         assert_eq!(back.skipped_update.as_deref(), Some("0.9.1"));
         assert_eq!(back.terminal_zoom, -2);
+        assert_eq!(back.terminal_window.map(|w| (w.left, w.bottom)), Some((1300, 550)));
+        assert!(back.terminal_detached);
+        let docked = toml::to_string_pretty(&Session { terminal_detached: false, terminal_window: None, ..back.clone() }).unwrap();
+        assert!(!docked.contains("terminal_window") && !docked.contains("terminal_detached"), "{docked}");
         let unzoomed = toml::to_string_pretty(&Session { terminal_zoom: 0, ..back.clone() }).unwrap();
         assert!(!unzoomed.contains("terminal_zoom"), "{unzoomed}");
         assert_eq!(back.panel_zoom, 3);
