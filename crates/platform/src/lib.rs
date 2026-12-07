@@ -44,6 +44,8 @@ mod virtual_clip;
 #[cfg(windows)]
 pub use virtual_clip::{VirtualFiles, VirtualItem};
 #[cfg(windows)]
+mod virtual_drop;
+#[cfg(windows)]
 mod win;
 
 /// An RGBA icon bitmap (straight alpha).
@@ -544,6 +546,49 @@ pub fn clipboard_has_virtual_files() -> bool {
     {
         false
     }
+}
+
+/// Virtual files (see [`VirtualFiles`]) dropped onto the main window from
+/// another app. Read them with `VirtualFiles::from_drop(id)` on a worker
+/// thread, or give them up with [`discard_virtual_drop`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct VirtualDrop {
+    pub id: u64,
+    /// How many items (files and folders).
+    pub count: usize,
+    /// Where it was dropped, in logical pixels of the window's client area.
+    pub position: Option<(f32, f32)>,
+}
+
+/// Lets `window` (the main window, on its thread) take drops of virtual
+/// files; drops of paths still arrive as the window's file drop events.
+pub fn accept_virtual_drops(window: isize) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        virtual_drop::install(window)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        Ok(())
+    }
+}
+
+/// Where [`VirtualDrop`]s go (called on the window's thread during the drop).
+pub fn on_virtual_drop(sink: Box<dyn Fn(VirtualDrop) + Send>) {
+    #[cfg(windows)]
+    virtual_drop::set_sink(sink);
+    #[cfg(not(windows))]
+    let _ = sink;
+}
+
+/// Gives up a [`VirtualDrop`] that won't be copied (its source learns the
+/// drop failed).
+pub fn discard_virtual_drop(id: u64) {
+    #[cfg(windows)]
+    virtual_drop::discard(id);
+    #[cfg(not(windows))]
+    let _ = id;
 }
 
 /// Whether the system clipboard holds a picture.

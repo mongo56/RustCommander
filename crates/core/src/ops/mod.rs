@@ -84,8 +84,9 @@ pub enum Job {
     SetAttrib { paths: Vec<PathBuf>, change: crate::attrib::Change, recursive: bool },
     /// Copies the virtual files on the clipboard (files without a path
     /// here, e.g. copied in a remote desktop session) into the local folder
-    /// `target`.
-    PasteVirtual { target: PathBuf },
+    /// `target`; with `drop` those of that drop onto our window instead
+    /// (`rc_platform::VirtualDrop::id`, taken by the job).
+    PasteVirtual { target: PathBuf, drop: Option<u64> },
 }
 
 /// A password, shown as `***` in `Debug` output.
@@ -142,6 +143,7 @@ impl Job {
             Job::Split { .. } => "Split",
             Job::Combine { .. } => "Combined",
             Job::SetAttrib { .. } => "Changed",
+            Job::PasteVirtual { drop: Some(_), .. } => "Copied",
             Job::PasteVirtual { .. } => "Pasted",
         }
     }
@@ -160,6 +162,7 @@ impl Job {
             Job::Split { .. } => "Splitting",
             Job::Combine { .. } => "Combining",
             Job::SetAttrib { .. } => "Changing",
+            Job::PasteVirtual { drop: Some(_), .. } => "Copying",
             Job::PasteVirtual { .. } => "Pasting",
         }
     }
@@ -632,7 +635,7 @@ pub fn run_with(job: &Job, overwrite: bool, control: &Control, reporter: &mut dy
             runner.update_entry(src, dst, expect);
         }
         Job::Split { src, target, part_size } => runner.split(src, target, *part_size),
-        Job::PasteVirtual { target } => runner.paste_virtual(target),
+        Job::PasteVirtual { target, drop } => runner.paste_virtual(target, *drop),
         Job::Combine { first, target } => runner.combine(first, target),
         Job::SetAttrib { paths, change, recursive } => {
             for path in paths {

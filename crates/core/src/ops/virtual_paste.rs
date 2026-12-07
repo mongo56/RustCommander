@@ -2,7 +2,6 @@
 
 use super::*;
 
-/// Whether all transfers stay on one server.
 /// One item of [`Job::PasteVirtual`]'s source.
 pub(super) struct VirtualItem {
     pub(super) name: String,
@@ -26,13 +25,22 @@ pub(super) fn safe_relative(name: &str) -> Option<PathBuf> {
 }
 
 impl Runner<'_> {
-    /// [`Job::PasteVirtual`]: reads the clipboard here, on the worker
-    /// thread (its data object stays on the thread that opened it).
-    pub(super) fn paste_virtual(&mut self, target: &Path) {
+    /// [`Job::PasteVirtual`]: reads the clipboard or the drop `drop` here,
+    /// on the worker thread (its data object stays on the thread that
+    /// opened it).
+    pub(super) fn paste_virtual(&mut self, target: &Path, drop: Option<u64>) {
         #[cfg(windows)]
         {
-            let files = match rc_platform::VirtualFiles::from_clipboard() {
+            let files = match drop {
+                None => rc_platform::VirtualFiles::from_clipboard(),
+                Some(id) => rc_platform::VirtualFiles::from_drop(id),
+            };
+            let mut files = match files {
                 Ok(Some(files)) => files,
+                Ok(None) if drop.is_some() => {
+                    self.fail_msg(target, "The dropped files are no longer available");
+                    return;
+                }
                 Ok(None) => {
                     self.fail_msg(target, "No files on the clipboard");
                     return;
@@ -48,9 +56,13 @@ impl Runner<'_> {
                 .map(|i| VirtualItem { name: i.name.clone(), is_dir: i.is_dir, size: i.size, modified: i.modified })
                 .collect();
             self.paste_items(target, &items, &mut |i| files.open(i));
+            // A drop's source learns whether it went through (only ever as a copy).
+            let ok = self.outcome.errors.is_empty() && self.alive();
+            files.finish(ok);
         }
         #[cfg(not(windows))]
         {
+            let _ = drop;
             self.fail_msg(target, "Pasting these files is not available on this platform");
         }
     }

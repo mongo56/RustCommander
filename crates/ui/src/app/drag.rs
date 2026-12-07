@@ -255,9 +255,37 @@ impl App {
                 return Task::none();
             }
             let title = format!("Pasting from the clipboard → {}", target.display());
-            return self.start_job(Job::PasteVirtual { target }, title);
+            return self.start_job(Job::PasteVirtual { target, drop: None }, title);
         };
         self.open_transfer(cut, sources, &target)
+    }
+
+    /// Files without a path here dropped from another app (a zip opened in
+    /// Explorer, Outlook attachments, a remote desktop): copied into the
+    /// folder of the panel they were dropped on, like Ctrl+V pastes them.
+    pub(in crate::app) fn virtual_drop(&mut self, drop: rc_platform::VirtualDrop) -> Task<Message> {
+        self.status = None;
+        // The source app is still in front (see `DropPosition`).
+        let focus = window::gain_focus(self.main_window);
+        let position = drop.position;
+        let on_term = matches!(self.screen, Some(Screen::Term(_)))
+            || self.drop_bottom().is_some_and(|bottom| position.is_some_and(|(_, y)| y < bottom));
+        let on_tree = position.is_some_and(|(x, _)| self.tree_visible() && x < self.panels_x());
+        if on_term || on_tree {
+            rc_platform::discard_virtual_drop(drop.id);
+            self.info("These files can only be dropped onto a panel");
+            return focus;
+        }
+        let side = position.map(|(x, _)| usize::from(x >= self.split_x())).unwrap_or(self.active);
+        self.focus_panel(side);
+        let target = self.panel(side).path.clone();
+        if vfs::in_archive(&target) || vfs::is_net_listing(&target) || !target.is_dir() {
+            rc_platform::discard_virtual_drop(drop.id);
+            self.info("These files can only be dropped into a local folder");
+            return focus;
+        }
+        let title = format!("Copying dropped files → {}", target.display());
+        focus.chain(self.start_job(Job::PasteVirtual { target, drop: Some(drop.id) }, title))
     }
 
     fn drag_out(&self, side: usize, folder: PathBuf, items: Vec<PathBuf>) -> Task<Message> {

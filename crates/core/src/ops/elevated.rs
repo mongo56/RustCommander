@@ -642,7 +642,7 @@ mod tests {
         assert!(ElevatedJob::from_job(&Job::MakeDir(r"C:\a".into())).is_some());
         let pack = Job::Pack { sources: vec![r"C:\a".into()], archive: r"C:\a.zip".into(), password: None };
         assert!(ElevatedJob::from_job(&pack).is_none());
-        assert!(ElevatedJob::from_job(&Job::PasteVirtual { target: r"C:\a".into() }).is_none());
+        assert!(ElevatedJob::from_job(&Job::PasteVirtual { target: r"C:\a".into(), drop: None }).is_none());
         assert!(spawn_helper(pack, false, Launch::Thread, |_| {}).is_err());
     }
 

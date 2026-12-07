@@ -626,6 +626,9 @@ pub enum Message {
     RightDropPicked(Box<RightDrop>, Result<rc_platform::DropChoice, String>),
     FileDropped(PathBuf),
     DropPosition(Option<(f32, f32)>),
+    /// Files without a path here dropped from another app (`drag.rs`
+    /// `virtual_drop`).
+    VirtualDropped(rc_platform::VirtualDrop),
     /// Files from another app hovered over our window (once per file); the
     /// mouse button is still held.
     Hovered,
@@ -916,7 +919,10 @@ impl App {
             Some(p) if hidden_until_placed(&session) => restore_window(main_window, p),
             _ => Task::none(),
         };
-        let show = open.discard().chain(show);
+        // Drops of virtual files (a zip opened in Explorer, Outlook
+        // attachments): the window's drop target has to exist first.
+        let drops = window::run(main_window, |h| rc_platform::accept_virtual_drops(native_handle(h))).discard();
+        let show = open.discard().chain(drops).chain(show);
         let check = app.startup_update_check();
         crate::startup::mark("App::new done");
         (app, Task::batch([show, tabs, list_drives(), check, net]))
@@ -968,6 +974,7 @@ impl App {
             by_window(self.main_window, window::resize_events().map(|(id, size)| (id, Message::Resized(size)))),
             by_window(self.main_window, window::close_requests().map(|id| (id, Message::CloseRequested))),
             watch::drives().map(Message::DrivesChanged),
+            watch::virtual_drops().map(Message::VirtualDropped),
         ];
         // Ctrl+wheel zooms images; the zoomed image's scrollable captures the
         // wheel, so listen globally instead of through the body's mouse_area.

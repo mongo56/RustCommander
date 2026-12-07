@@ -50,6 +50,29 @@ pub fn drives() -> Subscription<Vec<String>> {
     })
 }
 
+/// Yields the virtual files dropped onto the main window (see
+/// `rc_platform::accept_virtual_drops`).
+pub fn virtual_drops() -> Subscription<rc_platform::VirtualDrop> {
+    Subscription::run_with("virtual-drops", |_| {
+        iced::stream::channel(4, move |mut output: mpsc::Sender<rc_platform::VirtualDrop>| async move {
+            use iced::futures::{SinkExt, StreamExt};
+            let (tx, mut rx) = mpsc::unbounded();
+            // Called on the window's thread during the drop: just pass it on.
+            rc_platform::on_virtual_drop(Box::new(move |drop| {
+                if let Err(e) = tx.unbounded_send(drop) {
+                    rc_platform::discard_virtual_drop(e.into_inner().id);
+                }
+            }));
+            while let Some(drop) = rx.next().await {
+                let id = drop.id;
+                if output.send(drop).await.is_err() {
+                    rc_platform::discard_virtual_drop(id);
+                }
+            }
+        })
+    })
+}
+
 /// Watches `dir` (not its subfolders); `pick` maps a change to the index of
 /// the folder to report. Errors (e.g. the folder vanished) report it too.
 fn watch(

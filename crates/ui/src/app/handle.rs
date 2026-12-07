@@ -376,6 +376,7 @@ impl App {
                 }
                 return focus.chain(self.open_transfer(false, sources, &target));
             }
+            Message::VirtualDropped(drop) => return self.virtual_drop(drop),
             // Ctrl+wheel zooms the file lists (one step a notch).
             Message::Wheel(_, lines) if self.modifiers.control() => {
                 let step = lines.round() as i32;
