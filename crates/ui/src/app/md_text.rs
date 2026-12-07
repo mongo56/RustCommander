@@ -120,6 +120,8 @@ impl MdText {
             font: self.font,
             align_x: core_text::Alignment::Left,
             align_y: alignment::Vertical::Top,
+            // iced 0.14 shapes spans (`Paragraph::with_spans`) as Advanced whatever this says, so
+            // `Auto` would gain nothing: left as `Advanced`.
             shaping: Shaping::Advanced,
             wrapping: self.wrapping,
         }

@@ -978,8 +978,10 @@ impl App {
             }));
         }
         // Viewer selections start on any left press over the body (seen
-        // through `ViewerMsg::Pointer`): its `mouse_area` doesn't get presses on
-        // highlighted rows, since `rich_text` captures presses on its spans.
+        // through `ViewerMsg::Pointer`). Kept as a window-wide subscription: it
+        // also serves image panning and drags past the body's edges, and
+        // iced 0.14's `rich_text` still captures presses on link spans (only
+        // those, no longer on plain spans), which would hide them from a `mouse_area`.
         if self.viewer_tracks_mouse() || self.viewer_md_presses() {
             subs.push(event::listen_with(|event, _status, _window| match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
