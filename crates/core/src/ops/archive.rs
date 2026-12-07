@@ -517,15 +517,16 @@ impl Runner<'_> {
         }
     }
 
-    /// Deletes paths inside archives (one rewrite per archive). True if
-    /// all of them were deleted.
+    /// Deletes paths inside archives (one rewrite per archive), on servers
+    /// or on phones. True if all of them were deleted.
     pub(super) fn delete_in_archives(&mut self, paths: &[PathBuf]) -> bool {
         let mut groups: Vec<(PathBuf, Vec<String>)> = Vec::new();
         let mut ok = true;
-        for path in paths.iter().filter(|p| remote::is_remote(p)) {
+        let direct = |p: &&PathBuf| remote::is_remote(p) || crate::mtp::is_mtp(p);
+        for path in paths.iter().filter(direct) {
             ok &= self.delete_on_server(path);
         }
-        for path in paths.iter().filter(|p| !remote::is_remote(p)) {
+        for path in paths.iter().filter(|p| !direct(p)) {
             match vfs::inner_path(path).filter(|(_, inner)| !inner.is_empty()) {
                 Some((file, inner)) => match groups.iter_mut().find(|(f, _)| *f == file) {
                     Some((_, inners)) => inners.push(inner),

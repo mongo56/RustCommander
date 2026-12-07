@@ -1,6 +1,8 @@
 use super::virtual_paste::{safe_relative, VirtualItem};
 use super::*;
 
+mod phone;
+
 struct Auto {
     answer: Resolution,
     asked: usize,
@@ -244,47 +246,6 @@ fn copies_tree() {
     assert_eq!(fs::read(dest.join("src/sub/b.bin")).unwrap().len(), BUFFER_SIZE * 2 + 5);
     assert_eq!(fs::read(dest.join("src/sub/deep/c.txt")).unwrap(), b"c");
     assert!(src.join("a.txt").exists());
-}
-
-#[test]
-fn copies_off_a_phone_but_writes_none_to_it() {
-    use rc_platform::mtp::FakeDevice;
-    let dev = Arc::new(FakeDevice::new());
-    let storage = dev.add_storage("Internal");
-    let dcim = dev.add_dir(&storage, "DCIM");
-    dev.add_file(&dcim, "a.jpg", b"picture");
-    let sub = dev.add_dir(&dcim, "Sub");
-    dev.add_file(&sub, "b.txt", b"bee");
-    let name = crate::mtp::register("Ops Phone", dev.clone());
-    let src = crate::mtp::path_of(&name, "Internal/DCIM");
-    let tmp = TempDir::new("phone");
-
-    // Phone → disk: the folder with what's in it.
-    let ts = plan_transfer(std::slice::from_ref(&src), &tmp.0).unwrap();
-    assert_eq!(ts[0].dst, tmp.0.join("DCIM"));
-    let (o, _) = run_job(Job::Copy(ts), Resolution::Cancel);
-    assert!(o.errors.is_empty(), "{:?}", o.errors);
-    assert_eq!(fs::read(tmp.0.join("DCIM/a.jpg")).unwrap(), b"picture");
-    assert_eq!(fs::read(tmp.0.join("DCIM/Sub/b.txt")).unwrap(), b"bee");
-
-    // Anything changing the phone is refused, and the phone stays as it was.
-    let local = tmp.0.join("DCIM/a.jpg");
-    let objects = dev.len();
-    let jobs = [
-        Job::Copy(vec![Transfer { src: local.clone(), dst: src.join("new.jpg") }]),
-        Job::Move(vec![Transfer { src: src.join("a.jpg"), dst: tmp.0.join("moved.jpg") }]),
-        Job::Delete { paths: vec![src.join("a.jpg")], to_trash: false },
-        Job::MakeDir(src.join("New")),
-        Job::Rename { from: src.join("a.jpg"), to: src.join("b.jpg") },
-    ];
-    for job in jobs {
-        let (o, _) = run_job(job, Resolution::Overwrite);
-        assert_eq!(o.errors.len(), 1);
-        assert_eq!(o.errors[0].1, crate::mtp::NO_WRITES);
-    }
-    assert_eq!(dev.len(), objects);
-    assert!(!tmp.0.join("moved.jpg").exists());
-    crate::mtp::unregister(&name);
 }
 
 #[test]

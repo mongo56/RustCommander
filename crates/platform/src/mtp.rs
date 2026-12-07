@@ -10,8 +10,9 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// The object id of the device itself (`WPD_DEVICE_OBJECT_ID`).
 pub const ROOT: &str = "DEVICE";
@@ -117,11 +118,21 @@ pub fn open(id: &str, write: bool) -> io::Result<Arc<dyn MtpDevice>> {
 /// where they aren't the first object wins. An operation that fails on a
 /// cached id (changed behind our back) relists the parent once and retries
 /// if the id changed.
+///
+/// A folder listed a moment ago ([`LISTING_TRUSTED`], renewed by our own
+/// changes in it) is taken to hold just what the cache says: a name not in
+/// it doesn't exist, without listing the folder again. Copying many files
+/// into a folder would otherwise list it once per file.
 pub struct DeviceFs {
     dev: Arc<dyn MtpDevice>,
     /// Path key (components joined with `/`) → object id.
     ids: Mutex<HashMap<String, String>>,
+    /// Path keys of folders whose children are all in `ids`, and since when.
+    complete: Mutex<HashMap<String, Instant>>,
 }
+
+/// How long a folder's listing is trusted to be complete (see [`DeviceFs`]).
+pub const LISTING_TRUSTED: Duration = Duration::from_secs(5);
 
 /// The components of a device path; `..` and `.` are refused.
 fn parts(path: &str) -> io::Result<Vec<&str>> {
@@ -155,7 +166,7 @@ fn not_found(path: &str) -> io::Error {
 
 impl DeviceFs {
     pub fn new(dev: Arc<dyn MtpDevice>) -> Self {
-        Self { dev, ids: Mutex::new(HashMap::new()) }
+        Self { dev, ids: Mutex::new(HashMap::new()), complete: Mutex::new(HashMap::new()) }
     }
 
     pub fn device(&self) -> &Arc<dyn MtpDevice> {
@@ -170,20 +181,61 @@ impl DeviceFs {
         self.ids.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn completes(&self) -> MutexGuard<'_, HashMap<String, Instant>> {
+        self.complete.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Forgets the cached ids of `path` and everything under it (all of
     /// them for the device root), e.g. before a refresh.
     pub fn forget(&self, path: &str) {
         let Ok(parts) = parts(path) else { return };
-        self.forget_key(&key(&parts));
+        let k = key(&parts);
+        self.drop_key(&k);
+        // Its folder's listing lacks it now.
+        if let Some((parent, _)) = parts.split_last().map(|(last, dir)| (key(dir), last)) {
+            self.completes().remove(&parent);
+        }
     }
 
-    fn forget_key(&self, k: &str) {
-        let mut ids = self.cache();
+    /// Drops the cached ids of `k` and everything under it, which are gone
+    /// (deleted or renamed by us: the folder holding `k` stays complete).
+    fn drop_key(&self, k: &str) {
+        let under = |p: &String| p == k || child_of(p, k).is_some();
         if k.is_empty() {
-            ids.clear();
+            self.cache().clear();
+            self.completes().clear();
         } else {
-            ids.retain(|p, _| p != k && child_of(p, k).is_none());
+            self.cache().retain(|p, _| !under(p));
+            self.completes().retain(|p, _| !under(p));
         }
+    }
+
+    /// Whether the folder `dir`'s cached children are all it holds (listed,
+    /// or changed by us, a moment ago).
+    fn trusted(&self, dir: &str) -> bool {
+        self.completes().get(dir).is_some_and(|t| t.elapsed() < LISTING_TRUSTED)
+    }
+
+    /// Renews the trust in `dir`'s listing after we changed it (if it was
+    /// complete).
+    fn touch(&self, dir: &str) {
+        if let Some(t) = self.completes().get_mut(dir) {
+            *t = Instant::now();
+        }
+    }
+
+    /// The cached child `name` of the folder `dir`: by exact name, else the
+    /// first that differs only in case.
+    fn cached_child(&self, dir: &str, name: &str) -> Option<String> {
+        let ids = self.cache();
+        let join = |n: &str| if dir.is_empty() { n.to_string() } else { format!("{dir}/{n}") };
+        if let Some(id) = ids.get(&join(name)) {
+            return Some(id.clone());
+        }
+        let lower = name.to_lowercase();
+        ids.iter()
+            .find(|(p, _)| child_of(p, dir).is_some_and(|c| c.to_lowercase() == lower && **p == join(c)))
+            .map(|(_, id)| id.clone())
     }
 
     /// Lists the folder `dir_id` at path key `dir` and refreshes the cache
@@ -203,10 +255,15 @@ impl DeviceFs {
             .filter(|(name, id)| ids.get(&join(name)).is_some_and(|old| old == *id))
             .map(|(name, _)| name.to_string())
             .collect();
-        ids.retain(|p, _| child_of(p, dir).is_none_or(|c| keep.iter().any(|k| k == c)));
+        let kept = |p: &String| child_of(p, dir).is_none_or(|c| keep.iter().any(|k| k == c));
+        ids.retain(|p, _| kept(p));
         for (name, id) in fresh {
             ids.insert(join(name), id.to_string());
         }
+        drop(ids);
+        let mut complete = self.completes();
+        complete.retain(|p, _| kept(p));
+        complete.insert(dir.to_string(), Instant::now());
         Ok(items)
     }
 
@@ -222,7 +279,13 @@ impl DeviceFs {
                 cached = true;
                 continue;
             }
-            let items = self.fill(&key(&parts[..i]), &id)?;
+            let dir = key(&parts[..i]);
+            if self.trusted(&dir) {
+                id = self.cached_child(&dir, parts[i]).ok_or_else(|| not_found(&key(parts)))?;
+                cached = true;
+                continue;
+            }
+            let items = self.fill(&dir, &id)?;
             let name = parts[i];
             let found = self.cache().get(&k).cloned().or_else(|| {
                 // Not there by exact name: the first that differs only in case.
@@ -303,10 +366,12 @@ impl DeviceFs {
         Ok(())
     }
 
+    /// Notes the new child `name` (object `id`) of the folder `dir`.
     fn remember(&self, dir: &[&str], name: &str, id: String) {
         let mut path = dir.to_vec();
         path.push(name);
         self.cache().insert(key(&path), id);
+        self.touch(&key(dir));
     }
 
     /// Creates the file `name` in the folder `dir` from exactly `size`
@@ -329,6 +394,10 @@ impl DeviceFs {
         let parent = self.resolve_parts(&dir)?.0;
         let id = self.dev.make_dir(&parent, name)?;
         self.remember(&dir, name, id.clone());
+        // New and empty: its (empty) listing is complete.
+        let mut path = dir.clone();
+        path.push(name);
+        self.completes().insert(key(&path), Instant::now());
         Ok(id)
     }
 
@@ -340,7 +409,8 @@ impl DeviceFs {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "A device or storage can't be deleted"));
         }
         self.with_id(&parts, |id| self.dev.delete(id, recursive))?;
-        self.forget_key(&key(&parts));
+        self.drop_key(&key(&parts));
+        self.touch(&key(&parts[..parts.len() - 1]));
         Ok(())
     }
 
@@ -367,7 +437,7 @@ impl DeviceFs {
             check_name(name)?;
         }
         let id = self.with_id(&parts, |id| self.dev.rename(id, name).map(|_| id.to_string()))?;
-        self.forget_key(&key(&parts));
+        self.drop_key(&key(&parts));
         self.remember(dir, name, id);
         Ok(())
     }
@@ -404,12 +474,20 @@ struct FakeState {
 /// An in-memory device for tests: object ids `o1`, `o2`, ...; listing in
 /// creation order; duplicate names allowed (as on MTP). Writes fail with
 /// `PermissionDenied` when made read-only, renames with `Unsupported` when
-/// renaming is switched off.
+/// renaming is switched off. [`FakeDevice::on_write`] watches uploads (to
+/// fail or slow them down), [`FakeDevice::lists`] counts listings.
 pub struct FakeDevice {
     state: Mutex<FakeState>,
     writable: bool,
     renames: bool,
+    on_write: Option<WriteHook>,
+    lists: AtomicUsize,
 }
+
+type WriteHook = Box<dyn Fn(&str, u64) -> io::Result<()> + Send + Sync>;
+
+/// The chunk size [`FakeDevice`] reads uploads in.
+const FAKE_CHUNK: usize = 64 * 1024;
 
 impl Default for FakeDevice {
     fn default() -> Self {
@@ -420,7 +498,26 @@ impl Default for FakeDevice {
 impl FakeDevice {
     /// An empty writable device that can rename.
     pub fn new() -> Self {
-        Self { state: Mutex::new(FakeState::default()), writable: true, renames: true }
+        Self {
+            state: Mutex::new(FakeState::default()),
+            writable: true,
+            renames: true,
+            on_write: None,
+            lists: AtomicUsize::new(0),
+        }
+    }
+
+    /// Calls `hook(name, bytes so far)` after each chunk (64 KiB) of a file
+    /// being created; an error from it fails the upload like a device error
+    /// would (no file is created).
+    pub fn on_write(mut self, hook: impl Fn(&str, u64) -> io::Result<()> + Send + Sync + 'static) -> Self {
+        self.on_write = Some(Box::new(hook));
+        self
+    }
+
+    /// How many times a folder was listed.
+    pub fn lists(&self) -> usize {
+        self.lists.load(Ordering::Relaxed)
     }
 
     pub fn read_only(mut self) -> Self {
@@ -513,6 +610,7 @@ impl MtpDevice for FakeDevice {
     }
 
     fn list(&self, parent: &str) -> io::Result<Vec<Item>> {
+        self.lists.fetch_add(1, Ordering::Relaxed);
         let s = self.lock();
         if parent != ROOT && !s.objects.contains_key(parent) {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("No object {parent}")));
@@ -544,7 +642,22 @@ impl MtpDevice for FakeDevice {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Files go into a storage"));
         }
         let mut bytes = Vec::new();
-        data.take(size.saturating_add(1)).read_to_end(&mut bytes)?;
+        let mut chunk = vec![0u8; FAKE_CHUNK];
+        loop {
+            let n = match data.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            bytes.extend_from_slice(&chunk[..n]);
+            if bytes.len() as u64 > size {
+                break;
+            }
+            if let Some(hook) = &self.on_write {
+                hook(name, bytes.len() as u64)?;
+            }
+        }
         if bytes.len() as u64 != size {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "The data doesn't match the size given"));
         }
@@ -742,6 +855,56 @@ mod tests {
         assert!(fs.resolve("Phone/DCIM/Old").is_err());
         assert_eq!(names(&fs.list("Phone/DCIM").unwrap()), ["Camera"]);
         assert!(fs.delete("Phone", true).is_err());
+    }
+
+    #[test]
+    fn a_fresh_listing_is_trusted() {
+        let (dev, fs, [_, _, camera, _]) = setup();
+        fs.list("Phone/DCIM/Camera").unwrap();
+        let before = dev.lists();
+        // Many new files: no listing per file (names checked in the cache).
+        for n in 0..20 {
+            let name = format!("{n}.jpg");
+            assert_eq!(fs.stat(&format!("Phone/DCIM/Camera/{name}")).unwrap_err().kind(), io::ErrorKind::NotFound);
+            fs.create_file("Phone/DCIM/Camera", &name, 1, &mut &b"x"[..]).unwrap();
+        }
+        // Into a new folder too; a case-only difference is still a clash.
+        fs.make_dir("Phone/DCIM/Camera", "Sub").unwrap();
+        fs.create_file("Phone/DCIM/Camera/Sub", "s.txt", 1, &mut &b"s"[..]).unwrap();
+        let err = fs.create_file("Phone/DCIM/Camera", "A.JPG", 1, &mut &b"x"[..]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        // Deleting keeps the folder trusted.
+        fs.delete("Phone/DCIM/Camera/0.jpg", false).unwrap();
+        assert!(fs.stat("Phone/DCIM/Camera/0.jpg").is_err());
+        assert_eq!(dev.lists(), before);
+
+        // Something added behind our back is seen once the trust ran out,
+        // or after `forget` (F5).
+        dev.add_file(&camera, "new.jpg", b"n");
+        assert!(fs.stat("Phone/DCIM/Camera/new.jpg").is_err());
+        fs.forget("Phone/DCIM/Camera/new.jpg");
+        assert!(fs.stat("Phone/DCIM/Camera/new.jpg").is_ok());
+        assert_eq!(dev.lists(), before + 1);
+        fs.completes().insert("Phone/DCIM/Camera".into(), Instant::now() - LISTING_TRUSTED);
+        dev.add_file(&camera, "later.jpg", b"l");
+        assert!(fs.stat("Phone/DCIM/Camera/later.jpg").is_ok());
+    }
+
+    #[test]
+    fn write_hook_failure_leaves_no_file() {
+        let dev = FakeDevice::new().on_write(|name, n| match name == "big" && n > FAKE_CHUNK as u64 {
+            true => Err(io::Error::other("unplugged")),
+            false => Ok(()),
+        });
+        let dev = Arc::new(dev);
+        let s = dev.add_storage("S");
+        let fs = DeviceFs::new(dev.clone());
+        let data = vec![7u8; FAKE_CHUNK * 3];
+        assert!(fs.create_file("S", "big", data.len() as u64, &mut &data[..]).is_err());
+        assert!(fs.stat("S/big").is_err());
+        assert_eq!(dev.list(&s).unwrap().len(), 0);
+        fs.create_file("S", "small", data.len() as u64, &mut &data[..]).unwrap();
+        assert_eq!(fs.stat("S/small").unwrap().size, data.len() as u64);
     }
 
     #[test]

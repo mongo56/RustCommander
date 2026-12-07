@@ -11,7 +11,11 @@
 //!
 //! Debug builds: `RC_FAKE_PHONE=1` adds an in-memory "Fake Phone" with a few
 //! folders and files (`rc_platform::mtp::FakeDevice`), for UI tests without
-//! a device.
+//! a device; `RC_FAKE_PHONE=slow` makes its uploads slow.
+//!
+//! Writing (`crate::ops`): folders and files are created, deleted and renamed
+//! inside a storage only ([`PhoneFs::create_file`] and the [`Vfs`] write
+//! methods); the device list, a device and its storages stay as they are.
 
 use crate::entry::{Entry, EntryKind};
 use crate::vfs::Vfs;
@@ -29,8 +33,16 @@ pub const MTP: &str = "mtp:";
 /// What the device list says when it is empty.
 pub const NO_DEVICES: &str = "No devices: connect a phone or camera by USB and allow access on it (file transfer mode)";
 
-/// Why writes on a phone are refused (until copying to phones is done).
-pub const NO_WRITES: &str = "Can't change files on a phone yet: copy them to a local folder first (F5)";
+/// Why a job that would change a phone in a way not supported (packing,
+/// splitting, attributes, ...) is refused.
+pub const NO_WRITES: &str = "Not possible on a phone: copy the files to a local folder first (F5)";
+
+/// Why something would be created in the device list or on a device itself
+/// (beside its storages).
+pub const INTO_STORAGE: &str = "Files and folders go into a storage of the phone: open one first";
+
+/// Why a storage can't be moved, renamed or deleted.
+pub const STORAGE_FIXED: &str = "A phone's storage can't be moved, renamed or deleted: open it and select what's inside";
 
 // ---- paths -------------------------------------------------------------------
 
@@ -109,6 +121,25 @@ pub fn parent(path: &Path) -> Option<(PathBuf, String)> {
         None if inner.is_empty() => (list_path(), device),
         None => (path_of(&device, ""), inner),
     })
+}
+
+/// True for a storage of a device (`mtp:\<device>\<storage>`).
+pub fn is_storage(path: &Path) -> bool {
+    split(path).is_some_and(|(device, inner)| !device.is_empty() && !inner.is_empty() && !inner.contains('/'))
+}
+
+/// True for a path inside a storage (a folder or file there), which can be
+/// created, renamed or deleted.
+pub fn in_storage(path: &Path) -> bool {
+    split(path).is_some_and(|(device, inner)| !device.is_empty() && inner.contains('/'))
+}
+
+/// Whether `a` and `b` are on the same device.
+pub fn same_device(a: &Path, b: &Path) -> bool {
+    match (split(a), split(b)) {
+        (Some((a, _)), Some((b, _))) => !a.is_empty() && a.eq_ignore_ascii_case(&b),
+        _ => false,
+    }
 }
 
 /// The path whose free space is shown for `path` (its storage,
@@ -260,6 +291,14 @@ pub(crate) fn open(path: &Path) -> io::Result<Arc<dyn Vfs>> {
     Ok(device(&name)?)
 }
 
+/// The phone `path` is on, for writing to it ([`PhoneFs::create_file`]).
+pub(crate) fn open_phone(path: &Path) -> io::Result<Arc<PhoneFs>> {
+    match split(path) {
+        Some((name, _)) if !name.is_empty() => device(&name),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, INTO_STORAGE)),
+    }
+}
+
 /// Lists `path`: the device list, a device's storages or a folder (with `..`
 /// first). Blocking.
 pub(crate) fn list(path: &Path) -> io::Result<Vec<Entry>> {
@@ -313,6 +352,26 @@ impl PhoneFs {
             Some((device, inner)) if device.eq_ignore_ascii_case(&self.name) => Ok(inner),
             _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Not on {}: {}", self.name, path.display()))),
         }
+    }
+
+    /// (folder, name) on this device of `path`, which must be inside a
+    /// storage (nothing is created, renamed or deleted above that).
+    fn in_storage(&self, path: &Path) -> io::Result<(String, String)> {
+        let inner = self.inner(path)?;
+        match inner.rsplit_once('/') {
+            Some((dir, name)) => Ok((dir.to_owned(), name.to_owned())),
+            None if inner.is_empty() => Err(io::Error::new(io::ErrorKind::PermissionDenied, INTO_STORAGE)),
+            None => Err(io::Error::new(io::ErrorKind::PermissionDenied, STORAGE_FIXED)),
+        }
+    }
+
+    /// Creates the file `path` from exactly `size` bytes of `data` (MTP
+    /// needs the size first). An error from `data` (e.g. to cancel), or too
+    /// few or too many bytes, leaves no file. `AlreadyExists` if the name is
+    /// taken: delete the old file first to replace it.
+    pub(crate) fn create_file(&self, path: &Path, size: u64, data: &mut dyn Read) -> io::Result<()> {
+        let (dir, name) = self.in_storage(path)?;
+        self.fs.create_file(&dir, &name, size, data).map(drop)
     }
 
     /// The entry of `item`, which is in the folder `dir` (path `dir_path`).
@@ -393,6 +452,29 @@ impl Vfs for PhoneFs {
     fn writable(&self) -> bool {
         self.fs.writable()
     }
+
+    fn make_dir(&self, path: &Path) -> io::Result<()> {
+        let (dir, name) = self.in_storage(path)?;
+        self.fs.make_dir(&dir, &name).map(drop)
+    }
+
+    /// Deletes a file or an empty folder, permanently (phones have no
+    /// Recycle Bin). A folder with contents is refused.
+    fn remove(&self, path: &Path, _is_dir: bool) -> io::Result<()> {
+        self.in_storage(path)?;
+        self.fs.delete(&self.inner(path)?, false)
+    }
+
+    /// Renames within one folder; moving to another folder isn't possible
+    /// in one step (`Unsupported`: copy, then delete).
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let (dir, _) = self.in_storage(from)?;
+        let (to_dir, name) = self.in_storage(to)?;
+        if !to_dir.eq_ignore_ascii_case(&dir) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "On a phone only renaming within a folder is possible"));
+        }
+        self.fs.rename(&self.inner(from)?, &name)
+    }
 }
 
 // ---- debug: a fake phone ---------------------------------------------------------
@@ -402,17 +484,27 @@ impl Vfs for PhoneFs {
 fn fake_from_env() {
     static DONE: std::sync::Once = std::sync::Once::new();
     DONE.call_once(|| {
-        if std::env::var_os("RC_FAKE_PHONE").is_some_and(|v| !v.is_empty() && v != "0") {
-            register("Fake Phone", Arc::new(sample_device()));
+        match std::env::var("RC_FAKE_PHONE").as_deref() {
+            Ok("" | "0") | Err(_) => {}
+            Ok(how) => {
+                register("Fake Phone", Arc::new(sample_device(how == "slow")));
+            }
         }
     });
 }
 
 /// A small phone: an internal storage with camera pictures, downloads and
-/// music, and an SD card.
+/// music, and an SD card. `slow` (`RC_FAKE_PHONE=slow`): uploads go at
+/// about 3 MB/s, to cancel one midway.
 #[cfg(debug_assertions)]
-fn sample_device() -> rc_platform::mtp::FakeDevice {
-    let dev = rc_platform::mtp::FakeDevice::new();
+fn sample_device(slow: bool) -> rc_platform::mtp::FakeDevice {
+    let mut dev = rc_platform::mtp::FakeDevice::new();
+    if slow {
+        dev = dev.on_write(|_, _| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Ok(())
+        });
+    }
     let internal = dev.add_storage("Internal shared storage");
     let dcim = dev.add_dir(&internal, "DCIM");
     let camera = dev.add_dir(&dcim, "Camera");

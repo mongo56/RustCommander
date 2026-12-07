@@ -25,15 +25,27 @@ pub(super) fn existing_on_server(server: &dyn Vfs, listed: &mut HashMap<String, 
     Ok(listed[&dir].iter().find(|e| !e.is_parent() && e.name == name).cloned())
 }
 
-/// Creates the folder `path` on a server, with any missing parents.
+/// Whether a source goes through a temp file to a server: it is on a
+/// server or a phone (read through a [`Vfs`], not as a local file).
+pub(super) fn relayed_to_server(src: &Path) -> bool {
+    remote::is_remote(src) || crate::mtp::is_mtp(src)
+}
+
+/// Creates the folder `path` on a server (or a phone, inside a storage),
+/// with any missing parents.
 pub(super) fn make_dirs_on_server(server: &dyn Vfs, path: &Path) -> io::Result<()> {
     if let Some(e) = server.stat(path)? {
         let what = if e.is_dir() { "folder" } else { "file" };
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("A {what} with this name already exists")));
     }
+    // Below a server's root, or inside a phone's storage.
+    let creatable = |d: &Path| match crate::mtp::split(d) {
+        Some(_) => crate::mtp::in_storage(d),
+        None => remote::split(d).is_some_and(|(_, r)| r != "/"),
+    };
     let mut missing = vec![path.to_path_buf()];
     let mut cur = path.parent();
-    while let Some(dir) = cur.filter(|d| remote::split(d).is_some_and(|(_, r)| r != "/")) {
+    while let Some(dir) = cur.filter(|d| creatable(d)) {
         if server.stat(dir)?.is_some() {
             break;
         }
@@ -52,7 +64,7 @@ impl Runner<'_> {
     /// removed once everything in it was uploaded.
     ///
     /// A source on a server (another one, or another folder of the same
-    /// one) is copied file by file through a temp file in a `copy-relay-*`
+    /// one) or on a phone is copied file by file through a temp file in a `copy-relay-*`
     /// folder: downloaded, uploaded, deleted. The folder goes when the job
     /// ends, however it ends.
     pub(super) fn upload(&mut self, transfers: &[Transfer], is_move: bool) {
@@ -64,7 +76,7 @@ impl Runner<'_> {
                 return;
             }
         };
-        let relay = match transfers.iter().find(|t| remote::is_remote(&t.src)) {
+        let relay = match transfers.iter().find(|t| relayed_to_server(&t.src)) {
             Some(t) => match Stage::relay() {
                 Ok(stage) => Some(stage),
                 Err(e) => {
@@ -82,7 +94,8 @@ impl Runner<'_> {
                 return;
             }
             self.progress.current = Some(t.src.clone());
-            let from_server = remote::is_remote(&t.src);
+            // (From a server or a phone: relayed through a temp file.)
+            let from_server = relayed_to_server(&t.src);
             let source: io::Result<Arc<dyn Vfs>> = match from_server {
                 true => vfs::open(&t.src),
                 false => Ok(Arc::new(LocalFs)),
@@ -273,7 +286,9 @@ impl Runner<'_> {
         }
     }
 
-    /// Deletes a file or folder (with everything in it) on a server.
+    /// Deletes a file or folder (with everything in it) on a server or a
+    /// phone, deepest first: a folder whose contents couldn't all be
+    /// deleted stays.
     pub(super) fn delete_on_server(&mut self, path: &Path) -> bool {
         self.progress.current = Some(path.to_path_buf());
         let found = vfs::open(path).and_then(|v| Ok((v.walk(path)?, v)));

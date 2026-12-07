@@ -99,14 +99,20 @@ impl App {
             self.info(format!("Can't {what} in {place}: open a share first"));
             return true;
         }
-        // Phones: read-only for now (copying off them works).
+        // Phones: inside a storage what can be done in a zip (as jobs).
         if mtp::is_list(&self.panel(side).path) {
             self.info(format!("Can't {what} in the device list: open a device first"));
             return true;
         }
-        if mtp::is_mtp(&self.panel(side).path) {
-            self.info(format!("Can't {what} on a phone yet: copy the files to a local folder first (F5)"));
+        if mtp::is_device(&self.panel(side).path) {
+            self.info(format!("Can't {what} here: these are the device's storages, open one first"));
             return true;
+        }
+        if mtp::is_mtp(&self.panel(side).path) {
+            if !zip_ok {
+                self.info(format!("Can't {what} on a phone: copy the files to a local folder first (F5)"));
+            }
+            return !zip_ok;
         }
         if remote::is_remote(&self.panel(side).path) {
             if !zip_ok {

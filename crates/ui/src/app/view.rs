@@ -1008,6 +1008,16 @@ impl App {
                 Some(input_field(input)),
                 "Edit",
             ),
+            // Phones have no Recycle Bin either.
+            Dialog::Delete { paths, .. } if paths.first().is_some_and(|p| rc_core::mtp::is_mtp(p)) => (
+                "Delete permanently".into(),
+                format!(
+                    "Permanently delete {} from the phone? Phones have no Recycle Bin: this cannot be undone.",
+                    describe(paths)
+                ),
+                None,
+                "Delete",
+            ),
             Dialog::Delete { paths, .. } if paths.first().is_some_and(|p| rc_core::vfs::is_virtual(p)) => (
                 "Delete".into(),
                 format!(

@@ -1260,9 +1260,10 @@ fn net_listing_name(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Transfers involving archives or servers that can't be done: into a
-/// read-only archive, moving out of one, from a server into an archive, ...
-/// (Between servers is fine: each file goes through a temp file.)
+/// Transfers involving archives, servers or phones that can't be done: into
+/// a read-only archive, moving out of one, from a server or phone into an
+/// archive, onto a device beside its storages, ... (Between servers and
+/// phones is fine: each file goes through a temp file.)
 fn archive_transfer_problem(is_move: bool, sources: &[PathBuf], target: &Path) -> Option<&'static str> {
     if vfs::unc_server_only(target).is_some() {
         return Some("Can't copy into a server's list of shares: open a share first");
@@ -1278,27 +1279,29 @@ fn archive_transfer_problem(is_move: bool, sources: &[PathBuf], target: &Path) -
     if sources.iter().any(|p| vfs::is_net_listing(p)) {
         return Some("Can't copy or move a computer: open one of its shares and select its files");
     }
-    // Phones: copying off them to a local folder only, for now.
-    if mtp::is_mtp(target) {
-        return Some("Can't copy to a phone yet: only copying off it to a local folder works");
+    // Phones: inside a storage (the list, a device and storages stay).
+    if mtp::is_list(target) {
+        return Some("Can't copy into the device list: open a device and one of its storages first");
     }
-    if sources.iter().any(|p| mtp::is_mtp(p)) {
-        if sources.iter().any(|p| mtp::is_list(p) || mtp::is_device(p)) {
-            return Some("Can't copy a whole device: open it and select its folders or files");
-        }
-        if is_move {
-            return Some("Can't move files off a phone yet: copy them with F5");
-        }
-        if vfs::in_archive(target) {
-            return Some("Can't copy from a phone into an archive or onto a server: copy to a local folder first");
-        }
+    if mtp::is_device(target) {
+        return Some("Can't copy onto a device itself: open one of its storages first");
+    }
+    if sources.iter().any(|p| mtp::is_list(p) || mtp::is_device(p)) {
+        return Some("Can't copy a whole device: open it and select its folders or files");
+    }
+    if is_move && sources.iter().any(|p| mtp::is_storage(p)) {
+        return Some("Can't move a phone's storage: copy it with F5, or open it and select what's inside");
+    }
+    if sources.iter().any(|p| mtp::is_mtp(p)) && !mtp::is_mtp(target) && vfs::split_archive(target).is_some() {
+        return Some("Can't copy from a phone into an archive: copy to a local folder first");
     }
     let from_server = sources.iter().any(|p| remote::is_remote(p));
     match (from_server, remote::is_remote(target)) {
-        (true, false) if vfs::in_archive(target) => {
+        (true, false) if vfs::in_archive(target) && !mtp::is_mtp(target) => {
             return Some("Can't copy from a server into an archive: copy to a folder first");
         }
-        (false, true) if sources.iter().any(|p| vfs::is_virtual(p)) => {
+        // (From a phone each file goes through a temp file.)
+        (false, true) if sources.iter().any(|p| vfs::is_virtual(p) && !mtp::is_mtp(p)) => {
             return Some("Can't copy from an archive onto a server: copy out to a folder first");
         }
         _ => {}
@@ -1726,15 +1729,29 @@ mod tests {
         assert_eq!(resolve_typed_path("mtp:/Pixel/Internal/", base), PathBuf::from(r"mtp:\Pixel\Internal"));
         assert_eq!(resolve_typed_path(r"mtp:\Pixel\Internal\..\%x%", base), PathBuf::from(r"mtp:\Pixel\%x%"));
         assert_eq!(normalize_lexically(Path::new(r"mtp:\Pixel\.\a\..")), PathBuf::from(r"mtp:\Pixel"));
-        // Off a phone to a local folder only; nothing onto it, no whole device.
+        // Onto, off and on phones, inside a storage; no whole device, nothing
+        // from a phone into an archive.
         let file = vec![PathBuf::from(r"mtp:\Pixel\Internal\a.jpg")];
         let local = vec![PathBuf::from(r"C:\work\a.txt")];
-        assert_eq!(archive_transfer_problem(false, &file, base), None);
-        assert!(archive_transfer_problem(true, &file, base).is_some());
-        assert!(archive_transfer_problem(false, &local, Path::new(r"mtp:\Pixel\Internal")).is_some());
-        assert!(archive_transfer_problem(false, &[PathBuf::from(r"mtp:\Pixel")], base).is_some());
-        assert!(archive_transfer_problem(false, &file, &remote::path_of("sftp://u@h", "/x")).is_some());
-        assert_eq!(archive_transfer_problem(false, &[PathBuf::from(r"mtp:\Pixel\Internal")], base), None);
+        let storage = vec![PathBuf::from(r"mtp:\Pixel\Internal")];
+        let sftp = remote::path_of("sftp://u@h", "/x");
+        // (An archive path is one through a file with an archive name.)
+        let zip = std::env::temp_dir().join(format!("rc-phone-transfers-{}.zip", std::process::id()));
+        std::fs::write(&zip, b"").unwrap();
+        for is_move in [false, true] {
+            assert_eq!(archive_transfer_problem(is_move, &file, base), None);
+            assert_eq!(archive_transfer_problem(is_move, &local, Path::new(r"mtp:\Pixel\Internal")), None);
+            assert_eq!(archive_transfer_problem(is_move, &file, Path::new(r"mtp:\Other\SD card\x")), None);
+            assert_eq!(archive_transfer_problem(is_move, &file, &sftp), None);
+            assert_eq!(archive_transfer_problem(is_move, std::slice::from_ref(&sftp), &storage[0]), None);
+            assert!(archive_transfer_problem(is_move, &local, Path::new(r"mtp:\Pixel")).is_some());
+            assert!(archive_transfer_problem(is_move, &local, &mtp::list_path()).is_some());
+            assert!(archive_transfer_problem(is_move, &[PathBuf::from(r"mtp:\Pixel")], base).is_some());
+            assert!(archive_transfer_problem(is_move, &file, &zip.join("in")).is_some());
+        }
+        let _ = std::fs::remove_file(&zip);
+        assert_eq!(archive_transfer_problem(false, &storage, base), None);
+        assert!(archive_transfer_problem(true, &storage, base).is_some());
         assert!(space_root(Path::new(r"mtp:\Pixel\Internal")).is_none());
     }
 }

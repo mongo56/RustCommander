@@ -12,6 +12,12 @@
 //! copies out of them are extracts like from an archive. Between servers
 //! (or folders of one) each file is downloaded to a temp file, uploaded and
 //! deleted; a move on one server is a rename.
+//!
+//! Phones (`mtp:`) are written like servers (`phone`): files are created
+//! one by one (conflicts asked as they come), deletes go deepest first, a
+//! move within a folder is a rename; copies off them are extracts. Only
+//! inside a storage, and nothing goes from a phone into an archive
+//! (`phone_refusal` says what is refused).
 
 use crate::entry::Entry;
 use crate::remote;
@@ -31,11 +37,13 @@ mod archive;
 #[cfg(windows)]
 pub mod elevated;
 mod local;
+mod phone;
 mod server;
 mod virtual_paste;
 
 use archive::*;
 use local::*;
+use phone::*;
 use server::*;
 
 const BUFFER_SIZE: usize = 1024 * 1024;
@@ -310,7 +318,12 @@ pub fn plan_transfer(sources: &[PathBuf], target: &Path) -> Result<Vec<Transfer>
             .ok_or_else(|| format!("Invalid source: {}", src.display()))?;
         let dst = if into_dir { target.join(name) } else { target.to_path_buf() };
 
-        let (src_n, dst_n) = (normalize_entry(src), normalize_entry(&dst));
+        // Names on phones match in any case (see `rc_platform::mtp::DeviceFs`).
+        let on_phone = |p: &Path| crate::mtp::normalize(p).map(|n| PathBuf::from(n.to_string_lossy().to_lowercase()));
+        let (src_n, dst_n) = match (on_phone(src), on_phone(&dst)) {
+            (Some(a), Some(b)) => (a, b),
+            _ => (normalize_entry(src), normalize_entry(&dst)),
+        };
         if src_n == dst_n {
             return Err(format!("Cannot copy '{}' onto itself", name.to_string_lossy()));
         }
@@ -319,6 +332,8 @@ pub fn plan_transfer(sources: &[PathBuf], target: &Path) -> Result<Vec<Transfer>
             (Some((a, from)), Some((b, to))) => {
                 a.eq_ignore_ascii_case(&b) && to.strip_prefix(from.as_str()).is_some_and(|rest| rest.starts_with('/'))
             }
+            // The same on a phone.
+            _ if crate::mtp::is_mtp(src) => dst_n.starts_with(&src_n),
             _ => !is_link(src) && src.is_dir() && dst_n.starts_with(&src_n),
         };
         if into_itself {
@@ -332,26 +347,47 @@ pub fn plan_transfer(sources: &[PathBuf], target: &Path) -> Result<Vec<Transfer>
     Ok(transfers)
 }
 
-/// The first path on a phone (`mtp:`) that `job` would change (or read
-/// for anything but a copy to a local folder); `None` if it changes none.
-fn phone_write(job: &Job) -> Option<&Path> {
-    let on = |p: &PathBuf| crate::mtp::is_mtp(p);
-    fn first(paths: &[PathBuf]) -> Option<&Path> {
-        paths.iter().find(|p| crate::mtp::is_mtp(p)).map(PathBuf::as_path)
+/// Why `job` can't be done for a phone (`mtp:`) path in it: that path and
+/// the reason; `None` if it can. Copying and moving onto, off and on phones
+/// (not from one into an archive), deleting, new folders and renaming work
+/// inside a storage; the device list, devices and storages themselves stay
+/// as they are (a storage can be copied off), and nothing else changes or
+/// reads a phone.
+fn phone_refusal(job: &Job) -> Option<(&Path, &'static str)> {
+    use crate::mtp::{in_storage, is_mtp, is_storage, INTO_STORAGE, NO_WRITES, STORAGE_FIXED};
+    const WHOLE: &str = "Can't copy a whole device: open it and select its folders or files";
+    const INTO_ARCHIVE: &str = "Can't copy from a phone into an archive: copy to a local folder first";
+    let on = |p: &PathBuf| is_mtp(p);
+    let fixed = |p: &&PathBuf| is_mtp(p) && !in_storage(p);
+    fn first(paths: &[PathBuf]) -> Option<(&Path, &'static str)> {
+        paths.iter().find(|p| is_mtp(p)).map(|p| (p.as_path(), NO_WRITES))
     }
     match job {
-        Job::Copy(ts) => ts.iter().find(|t| on(&t.dst)).map(|t| t.dst.as_path()),
-        Job::Move(ts) => ts.iter().find_map(|t| [&t.src, &t.dst].into_iter().find(|p| on(p))).map(PathBuf::as_path),
-        Job::Delete { paths, .. } | Job::SetAttrib { paths, .. } => first(paths),
-        Job::MakeDir(path) => Some(path.as_path()).filter(|p| crate::mtp::is_mtp(p)),
-        Job::Rename { from, to } => [from, to].into_iter().find(|p| on(p)).map(PathBuf::as_path),
+        Job::Copy(ts) | Job::Move(ts) => ts.iter().find_map(|t| {
+            let (src, dst) = (t.src.as_path(), t.dst.as_path());
+            if is_mtp(src) && !in_storage(src) && !is_storage(src) {
+                Some((src, WHOLE))
+            } else if is_storage(src) && matches!(job, Job::Move(_)) {
+                Some((src, STORAGE_FIXED))
+            } else if is_mtp(dst) && !in_storage(dst) {
+                Some((dst, INTO_STORAGE))
+            } else if is_mtp(src) && !is_mtp(dst) && vfs::split_archive(dst).is_some() {
+                Some((src, INTO_ARCHIVE))
+            } else {
+                None
+            }
+        }),
+        Job::Delete { paths, .. } => paths.iter().find(fixed).map(|p| (p.as_path(), STORAGE_FIXED)),
+        Job::MakeDir(path) => Some(path).filter(fixed).map(|p| (p.as_path(), INTO_STORAGE)),
+        Job::Rename { from, to } => [from, to].into_iter().find(fixed).map(|p| (p.as_path(), STORAGE_FIXED)),
+        Job::SetAttrib { paths, .. } => first(paths),
         Job::Pack { sources, archive, .. } => first(std::slice::from_ref(archive)).or_else(|| first(sources)),
         Job::Unpack { archives, target } => first(std::slice::from_ref(target)).or_else(|| first(archives)),
-        Job::Update { src, dst, .. } => [src, dst].into_iter().find(|p| on(p)).map(PathBuf::as_path),
+        Job::Update { src, dst, .. } => [src, dst].into_iter().find(|p| on(p)).map(|p| (p.as_path(), NO_WRITES)),
         Job::Split { src, target, .. } | Job::Combine { first: src, target } => {
-            [src, target].into_iter().find(|p| on(p)).map(PathBuf::as_path)
+            [src, target].into_iter().find(|p| on(p)).map(|p| (p.as_path(), NO_WRITES))
         }
-        Job::PasteVirtual { target, .. } => Some(target.as_path()).filter(|p| crate::mtp::is_mtp(p)),
+        Job::PasteVirtual { target, .. } => first(std::slice::from_ref(target)),
     }
 }
 
@@ -481,13 +517,13 @@ pub fn run(job: &Job, control: &Control, reporter: &mut dyn Reporter) -> Outcome
 pub fn run_with(job: &Job, overwrite: bool, control: &Control, reporter: &mut dyn Reporter) -> Outcome {
     let mut runner = Runner::new(control, reporter, overwrite);
     let mut undo = None;
-    let on_phone = phone_write(job).map(Path::to_path_buf);
+    let refused = phone_refusal(job).map(|(path, why)| (path.to_path_buf(), why));
 
     match job {
-        // Writes on phones aren't done yet (the UI refuses them first).
-        _ if on_phone.is_some() => {
-            if let Some(path) = &on_phone {
-                runner.fail_msg(path, crate::mtp::NO_WRITES);
+        // What phones can't do (the UI refuses it first).
+        _ if refused.is_some() => {
+            if let Some((path, why)) = &refused {
+                runner.fail_msg(path, *why);
             }
         }
         Job::Copy(transfers) | Job::Move(transfers) => {
@@ -497,10 +533,15 @@ pub fn run_with(job: &Job, overwrite: bool, control: &Control, reporter: &mut dy
             // From one server to another (or to another folder of the same
             // one) every byte goes down to a temp file and up again: both
             // halves count (`Runner::relayed` takes the first out again).
-            let relayed = |t: &Transfer| remote::is_remote(&t.src) && remote::is_remote(&t.dst);
+            // The same from a phone to a server, and onto a phone from
+            // anywhere but a local folder.
+            let relayed = |t: &Transfer| {
+                (remote::is_remote(&t.dst) && relayed_to_server(&t.src))
+                    || (crate::mtp::is_mtp(&t.dst) && vfs::is_virtual(&t.src))
+            };
             let sizes: Vec<(u64, u64)> = transfers
                 .iter()
-                .map(|t| match (renamed, relayed(t)) {
+                .map(|t| match (renamed || (is_move && phone_rename(t)), relayed(t)) {
                     (true, _) => (0, 1),
                     (false, true) => {
                         let (bytes, items) = measure(&t.src);
@@ -520,6 +561,8 @@ pub fn run_with(job: &Job, overwrite: bool, control: &Control, reporter: &mut dy
                     true => runner.move_on_server(transfers),
                     false => runner.upload(transfers, is_move),
                 }
+            } else if transfers.iter().any(|t| crate::mtp::is_mtp(&t.dst)) {
+                runner.copy_onto_phone(transfers, is_move);
             } else if let (Some(t), Some(_)) = (from_server, dst_archive(transfers)) {
                 runner.fail_msg(&t.src, "Can't copy from a server into an archive: copy to a local folder first");
             } else if let Some(archive) = dst_archive(transfers) {
@@ -575,7 +618,10 @@ pub fn run_with(job: &Job, overwrite: bool, control: &Control, reporter: &mut dy
                     false => crate::undo::UndoStep::copied(undoable),
                 };
                 if !extracted.is_empty() && runner.alive() {
+                    // (Not counted again: the items are done once copied.)
+                    let saved = runner.snapshot();
                     runner.delete_in_archives(&extracted);
+                    runner.restore(saved);
                 }
             }
         }
@@ -596,6 +642,7 @@ pub fn run_with(job: &Job, overwrite: bool, control: &Control, reporter: &mut dy
             runner.report(true);
             match vfs::split_archive(from) {
                 None if remote::is_remote(from) => runner.move_on_server(&[Transfer { src: from.clone(), dst: to.clone() }]),
+                None if crate::mtp::is_mtp(from) => runner.rename_on_phone(from, to),
                 Some((archive, _)) => {
                     runner.relocate(&archive, &[Transfer { src: from.clone(), dst: to.clone() }], false);
                 }

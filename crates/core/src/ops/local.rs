@@ -698,7 +698,7 @@ impl Runner<'_> {
 
     /// Creates a folder: inside an archive by rewriting it, else on disk.
     pub(super) fn make_dir(&mut self, path: &Path) {
-        if remote::is_remote(path) {
+        if remote::is_remote(path) || crate::mtp::is_mtp(path) {
             match vfs::open(path).and_then(|v| make_dirs_on_server(v.as_ref(), path)) {
                 Ok(()) => self.item_done(0),
                 Err(e) => {
