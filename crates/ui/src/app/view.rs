@@ -856,7 +856,12 @@ impl App {
             container(
                 row![
                     column![
-                        text(&job.title).size(12).wrapping(Wrapping::None),
+                        row![
+                            job.elevated.then(|| text("ADMIN").size(10).color(theme::c().accent)),
+                            text(&job.title).size(12).wrapping(Wrapping::None),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
                         text(current).size(11).color(theme::c().muted).wrapping(Wrapping::None),
                     ]
                     .width(Length::Fill)
@@ -1010,6 +1015,9 @@ impl App {
             ),
             Dialog::QuitTerms => ("Quit".into(), self.quit_text(), None, "Quit"),
             Dialog::Undo { what } => ("Undo".into(), format!("Undo: {what}?"), None, "Undo"),
+            Dialog::Elevate { job, count } => {
+                ("Access denied".into(), elevate::question(job, *count), None, "Retry as administrator (A)")
+            }
             Dialog::RemoveGroup { name, count, .. } => (
                 "Remove group".into(),
                 format!(

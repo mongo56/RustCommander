@@ -230,14 +230,107 @@ pub fn spawn_elevated(job: Job, on_event: impl FnMut(JobEvent) + Send + 'static)
     spawn_helper(job, false, Launch::Elevated, on_event)
 }
 
+/// [`spawn_elevated`] without blocking (see [`start_helper`]).
+pub fn start_elevated(job: Job, on_event: impl FnMut(JobEvent) + Send + 'static) -> JobHandle {
+    start_helper(job, false, Launch::Elevated, on_event)
+}
+
+/// `job` again for the items that failed with "access denied" (`denied`,
+/// from [`Outcome::denied`]), to run as administrator: `None` if none of
+/// them belongs to the job, or the job is of a kind the helper doesn't run.
+///
+/// A copy is retried for exactly the denied files and folders (the rest
+/// arrived). A move or delete is retried for the whole selected items the
+/// denied paths are in: what was moved or deleted is gone from them, and a
+/// folder left behind because something in it failed goes this time.
+pub fn restrict(job: &Job, denied: &[PathBuf]) -> Option<Job> {
+    let hit = |top: &Path| denied.iter().any(|d| d.starts_with(top));
+    let job = match job {
+        Job::Copy(ts) => {
+            let mut retry: Vec<Transfer> = Vec::new();
+            for d in denied {
+                let sub = ts.iter().find_map(|t| {
+                    if let Ok(rest) = d.strip_prefix(&t.src) {
+                        Some(Transfer { src: d.clone(), dst: join(&t.dst, rest) })
+                    } else {
+                        let rest = d.strip_prefix(&t.dst).ok()?;
+                        Some(Transfer { src: join(&t.src, rest), dst: d.clone() })
+                    }
+                });
+                if let Some(sub) = sub {
+                    if !retry.iter().any(|r| sub.src.starts_with(&r.src)) {
+                        // A folder covers what was retried inside it.
+                        retry.retain(|r| !r.src.starts_with(&sub.src));
+                        retry.push(sub);
+                    }
+                }
+            }
+            Job::Copy(retry)
+        }
+        Job::Move(ts) => Job::Move(ts.iter().filter(|t| hit(&t.src) || hit(&t.dst)).cloned().collect()),
+        Job::Delete { paths, to_trash } => {
+            Job::Delete { paths: paths.iter().filter(|p| hit(p)).cloned().collect(), to_trash: *to_trash }
+        }
+        Job::MakeDir(path) if !denied.is_empty() => Job::MakeDir(path.clone()),
+        Job::Rename { from, to } if !denied.is_empty() => Job::Rename { from: from.clone(), to: to.clone() },
+        _ => return None,
+    };
+    match &job {
+        Job::Copy(ts) | Job::Move(ts) if ts.is_empty() => None,
+        Job::Delete { paths, .. } if paths.is_empty() => None,
+        _ => Some(job),
+    }
+}
+
+/// `base` + `rest` (`base` itself when `rest` is empty, no trailing `\`).
+fn join(base: &Path, rest: &Path) -> PathBuf {
+    match rest.as_os_str().is_empty() {
+        true => base.to_path_buf(),
+        false => base.join(rest),
+    }
+}
+
 /// [`spawn_elevated`] with `overwrite` (see [`super::spawn_with`]) and a
 /// choice of how the helper starts.
 pub fn spawn_helper(
     job: Job,
     overwrite: bool,
     launch: Launch,
-    mut on_event: impl FnMut(JobEvent) + Send + 'static,
+    on_event: impl FnMut(JobEvent) + Send + 'static,
 ) -> io::Result<JobHandle> {
+    let pipe = start(job, overwrite, launch)?;
+    let control = Arc::new(Control::default());
+    let (answers, answers_rx) = mpsc::channel();
+    attach(pipe, control.clone(), answers_rx, on_event);
+    Ok(JobHandle { control, answers })
+}
+
+/// [`spawn_helper`] without blocking: returns the handle at once and starts
+/// the helper on a thread (UAC prompt included). If it can't start (the
+/// prompt was declined, say) the job finishes with that as its error.
+/// Pause, cancel and answers given meanwhile take effect once it runs.
+pub fn start_helper(
+    job: Job,
+    overwrite: bool,
+    launch: Launch,
+    mut on_event: impl FnMut(JobEvent) + Send + 'static,
+) -> JobHandle {
+    let control = Arc::new(Control::default());
+    let (answers, answers_rx) = mpsc::channel();
+    let thread_control = control.clone();
+    std::thread::spawn(move || match start(job, overwrite, launch) {
+        Ok(pipe) => attach(pipe, thread_control, answers_rx, on_event),
+        Err(e) => on_event(JobEvent::Finished(Outcome {
+            errors: vec![(PathBuf::new(), e.to_string())],
+            cancelled: thread_control.is_cancelled(),
+            ..Outcome::default()
+        })),
+    });
+    JobHandle { control, answers }
+}
+
+/// Starts the helper and sends it the job. Blocks during the UAC prompt.
+fn start(job: Job, overwrite: bool, launch: Launch) -> io::Result<Pipe> {
     let job = ElevatedJob::from_job(&job)
         .ok_or_else(|| io::Error::other("Only copy, move, delete, new folder and rename can run as administrator"))?;
     // The helper checks again; this only saves a UAC prompt for nothing.
@@ -270,11 +363,19 @@ pub fn spawn_helper(
         }
     })?;
     pipe.write_all(&first)?;
+    Ok(pipe)
+}
 
+/// Turns what the helper sends into `on_event` calls and passes `control`
+/// and the answers on to it (two threads).
+fn attach(
+    pipe: Pipe,
+    control: Arc<Control>,
+    answers_rx: mpsc::Receiver<Resolution>,
+    mut on_event: impl FnMut(JobEvent) + Send + 'static,
+) {
     let pipe = Arc::new(pipe);
-    let control = Arc::new(Control::default());
     let done = Arc::new(AtomicBool::new(false));
-    let (answers, answers_rx) = mpsc::channel();
 
     let (reader_pipe, reader_control, reader_done) = (pipe.clone(), control.clone(), done.clone());
     std::thread::spawn(move || {
@@ -329,8 +430,8 @@ pub fn spawn_helper(
         }
     });
 
-    Ok(JobHandle { control, answers })
 }
+
 
 /// The helper: connects to the pipe `pipe_name`, runs the one job it gets
 /// and returns when it's done (or the pipe closed: the job is cancelled).
@@ -407,6 +508,10 @@ fn lossy(path: &Path) -> PathBuf {
 fn send_outcome(pipe: &Pipe, mut outcome: Outcome) -> io::Result<()> {
     outcome.undo = None;
     for (path, _) in &mut outcome.errors {
+        *path = lossy(path);
+    }
+    outcome.denied.truncate(MAX_ERRORS);
+    for path in &mut outcome.denied {
         *path = lossy(path);
     }
     let mut keep = MAX_ERRORS;
@@ -705,5 +810,109 @@ mod tests {
         drop(pipe);
         let _ = helper.join().unwrap();
         assert_eq!(fs::read(tmp.0.join("b")).unwrap(), b"2");
+    }
+
+    #[test]
+    fn restrict_keeps_only_denied_items() {
+        let t = |src: &str, dst: &str| Transfer { src: src.into(), dst: dst.into() };
+        let copy = Job::Copy(vec![t(r"C:\s\a", r"D:\d\a"), t(r"C:\s\b", r"D:\d\b"), t(r"C:\s\f.txt", r"D:\d\f.txt")]);
+        // Denied on the source, on the target, and twice inside one folder.
+        let denied: Vec<PathBuf> =
+            vec![r"C:\s\a\x\1.txt".into(), r"D:\d\f.txt".into(), r"C:\s\a\x".into(), r"C:\elsewhere".into()];
+        let Some(Job::Copy(ts)) = restrict(&copy, &denied) else { panic!("copy") };
+        assert_eq!(ts, vec![t(r"C:\s\f.txt", r"D:\d\f.txt"), t(r"C:\s\a\x", r"D:\d\a\x")]);
+        let Some(Job::Copy(ts)) = restrict(&copy, &[r"D:\d\b\deep\z".into()]) else { panic!("copy") };
+        assert_eq!(ts, vec![t(r"C:\s\b\deep\z", r"D:\d\b\deep\z")]);
+
+        let Job::Copy(all) = copy else { unreachable!() };
+        let Some(Job::Move(ts)) = restrict(&Job::Move(all.clone()), &[r"D:\d\b\deep\z".into()]) else { panic!("move") };
+        assert_eq!(ts, vec![all[1].clone()]);
+
+        let delete = Job::Delete { paths: vec![r"C:\s\a".into(), r"C:\s\b".into()], to_trash: true };
+        let Some(Job::Delete { paths, to_trash }) = restrict(&delete, &[r"C:\s\b\x".into()]) else { panic!("delete") };
+        assert_eq!((paths, to_trash), (vec![PathBuf::from(r"C:\s\b")], true));
+
+        assert!(restrict(&delete, &[r"C:\other".into()]).is_none());
+        assert!(restrict(&delete, &[]).is_none());
+        assert!(matches!(restrict(&Job::MakeDir(r"C:\a\b".into()), &[r"C:\a".into()]), Some(Job::MakeDir(_))));
+        assert!(restrict(&Job::MakeDir(r"C:\a\b".into()), &[]).is_none());
+        let unpack = Job::Unpack { archives: vec![r"C:\a.zip".into()], target: r"C:\t".into() };
+        assert!(restrict(&unpack, &[r"C:\t".into()]).is_none());
+    }
+
+    /// A folder the current user may not add files to (a deny ACE set with
+    /// `icacls`), removed again on drop. `None` if icacls isn't usable.
+    struct Locked(PathBuf);
+    impl Locked {
+        fn new(dir: &Path) -> Option<Self> {
+            fs::create_dir_all(dir).unwrap();
+            let user = std::env::var("USERNAME").ok()?;
+            let status = std::process::Command::new("icacls")
+                .arg(dir)
+                .args(["/deny", &format!("{user}:(W)")])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .ok()?;
+            status.success().then(|| Locked(dir.to_path_buf()))
+        }
+    }
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            let user = std::env::var("USERNAME").unwrap_or_default();
+            let _ = std::process::Command::new("icacls")
+                .arg(&self.0)
+                .args(["/remove:d", &user])
+                .stdout(std::process::Stdio::null())
+                .status();
+        }
+    }
+
+    #[test]
+    fn access_denied_is_noted_and_restricts_the_retry() {
+        let tmp = TempDir::new("denied");
+        fs::write(tmp.0.join("a.txt"), b"a").unwrap();
+        fs::write(tmp.0.join("b.txt"), b"b").unwrap();
+        let Some(locked) = Locked::new(&tmp.0.join("locked")) else { return };
+        let open = tmp.0.join("open");
+        fs::create_dir(&open).unwrap();
+        let copy = Job::Copy(vec![
+            Transfer { src: tmp.0.join("a.txt"), dst: locked.0.join("a.txt") },
+            Transfer { src: tmp.0.join("b.txt"), dst: open.join("b.txt") },
+        ]);
+        let outcome = super::super::run(&copy, &Control::default(), &mut Silent);
+        assert_eq!(outcome.errors.len(), 1, "{:?}", outcome.errors);
+        assert_eq!(outcome.denied, vec![tmp.0.join("a.txt")]);
+        let Some(Job::Copy(ts)) = restrict(&copy, &outcome.denied) else { panic!("retry") };
+        assert_eq!(ts, vec![Transfer { src: tmp.0.join("a.txt"), dst: locked.0.join("a.txt") }]);
+
+        // Over the pipe too (not elevated here, so still denied), and with
+        // the non-blocking start.
+        let (tx, rx) = mpsc::channel();
+        let _handle = start_helper(Job::Copy(ts), false, Launch::Thread, move |e| tx.send(e).unwrap());
+        let outcome = loop {
+            if let JobEvent::Finished(o) = rx.recv_timeout(Duration::from_secs(20)).expect("helper events") {
+                break o;
+            }
+        };
+        assert_eq!(outcome.denied, vec![tmp.0.join("a.txt")]);
+        drop(locked);
+    }
+
+    #[test]
+    fn a_helper_that_cannot_start_finishes_the_job_with_the_error() {
+        let (tx, rx) = mpsc::channel();
+        let job = Job::MakeDir(r"\server\share\x".into());
+        let _handle = start_helper(job, false, Launch::Thread, move |e| tx.send(e).unwrap());
+        let Ok(JobEvent::Finished(o)) = rx.recv_timeout(Duration::from_secs(20)) else { panic!("finished") };
+        assert_eq!(o.errors.len(), 1);
+        assert!(o.errors[0].1.contains("local drive"), "{:?}", o.errors);
+    }
+
+    struct Silent;
+    impl Reporter for Silent {
+        fn progress(&mut self, _: &Progress) {}
+        fn conflict(&mut self, _: Conflict) -> Resolution {
+            Resolution::Cancel
+        }
     }
 }

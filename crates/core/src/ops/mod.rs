@@ -56,9 +56,11 @@ pub enum Job {
     /// Paths inside an archive are always deleted permanently.
     Delete { paths: Vec<PathBuf>, to_trash: bool },
     /// Creates a folder (with its parents). Local folders are made by the
-    /// UI directly; this is for folders inside archives.
+    /// UI directly; this is for folders inside archives (and local ones as
+    /// administrator, `elevated`).
     MakeDir(PathBuf),
-    /// Renames inside an archive (`to` is the full new path).
+    /// Renames inside an archive, or a local item as administrator (`to` is
+    /// the full new path).
     Rename { from: PathBuf, to: PathBuf },
     /// Packs `sources` into the archive `archive` (created if missing, else
     /// added to). With a `password` the archive must be a new zip or 7z: its
@@ -255,6 +257,10 @@ pub struct Outcome {
     pub done_bytes: u64,
     pub skipped: u64,
     pub errors: Vec<(PathBuf, String)>,
+    /// The paths of `errors` that were "access denied" (they may work with
+    /// administrator rights: [`elevated::restrict`]).
+    #[serde(default)]
+    pub denied: Vec<PathBuf>,
     pub cancelled: bool,
     /// How to undo what the job did (Ctrl+Z): local renames, same-volume
     /// moves, copies to free places and recycling, of the items that
@@ -373,6 +379,13 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 // ---- running --------------------------------------------------------------
+
+/// Whether recycling failed because access was denied (`E_ACCESSDENIED`,
+/// or the shell copy engine's "access denied" for the source or target).
+fn trash_denied(e: &trash::Error) -> bool {
+    const DENIED: [u32; 3] = [0x8007_0005, 0x8027_0021, 0x8027_0022];
+    matches!(e, trash::Error::Os { code, .. } if DENIED.contains(&(*code as u32)))
+}
 
 /// Handle to a job running on its own thread.
 pub struct JobHandle {
@@ -649,7 +662,8 @@ pub fn run_with(job: &Job, overwrite: bool, control: &Control, reporter: &mut dy
                         runner.item_done(0)
                     }
                     Err(e) => {
-                        runner.fail_msg(path, e.to_string());
+                        let denied = trash_denied(&e);
+                        runner.fail_maybe_denied(path, e.to_string(), denied);
                     }
                 }
             }
@@ -740,7 +754,17 @@ impl Runner<'_> {
     }
 
     fn fail(&mut self, path: &Path, err: io::Error) -> bool {
-        self.fail_msg(path, err.to_string())
+        let denied = err.kind() == io::ErrorKind::PermissionDenied;
+        self.fail_maybe_denied(path, err.to_string(), denied)
+    }
+
+    /// [`Runner::fail_msg`], noting the path in `Outcome::denied` if `denied`.
+    fn fail_maybe_denied(&mut self, path: &Path, msg: String, denied: bool) -> bool {
+        if denied {
+            let origin = self.origin(path);
+            self.outcome.denied.push(origin);
+        }
+        self.fail_msg(path, msg)
     }
 
     fn fail_msg(&mut self, path: &Path, msg: impl Into<String>) -> bool {

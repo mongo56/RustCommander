@@ -85,6 +85,8 @@ impl App {
                 if result.is_ok() {
                     self.push_undo(rc_core::undo::UndoStep::made_dirs(made));
                 }
+                let path = dir.join(name);
+                self.offer_elevation_for(&result, Job::MakeDir(path.clone()), &path);
                 let panel = self.panel_mut(self.active);
                 // Focus the first component of what was created ("a\b" → "a").
                 if let Some(first) = Path::new(name).components().next() {
@@ -171,6 +173,7 @@ impl App {
             Dialog::CloseTerm { ids, .. } => self.close_term_now(&ids),
             Dialog::QuitTerms => return self.quit(),
             Dialog::Undo { .. } => return self.run_undo(),
+            Dialog::Elevate { job, .. } => return self.start_elevated_job(job),
             Dialog::HotEdit { path, name, comment, back, .. } => {
                 if let Some(item) = crate::hotlist::get_mut(&mut self.hotlist, &path) {
                     item.set_note(&name, &comment);

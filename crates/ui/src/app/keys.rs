@@ -208,6 +208,14 @@ impl App {
                 return Task::none();
             }
         }
+        if matches!(self.dialog, Some(Dialog::Elevate { .. }))
+            && text.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("a"))
+            && !mods.control()
+            && !mods.alt()
+        {
+            // A: retry as administrator.
+            return self.submit_dialog();
+        }
         if self.dialog.is_some() {
             // Dialogs with a text box keep Left/Right for its cursor.
             let has_input =
@@ -218,6 +226,7 @@ impl App {
                         | Dialog::CloseTerm { .. }
                         | Dialog::QuitTerms
                         | Dialog::Undo { .. }
+                        | Dialog::Elevate { .. }
                 ));
             if let (Some(Named::Tab), Some(Dialog::HotEdit { field, .. })) = (named, &mut self.dialog) {
                 // Tab flips between the name and comment boxes.

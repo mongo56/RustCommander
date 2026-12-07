@@ -207,6 +207,7 @@ impl App {
         if ok {
             self.push_undo(rc_core::undo::UndoStep::renamed(src.clone(), dst.clone()));
         }
+        self.offer_elevation_for(&result, Job::Rename { from: src.clone(), to: dst.clone() }, &src);
         self.report(result);
         // Search results show the hit under its new name (before the
         // refresh would drop the old path).

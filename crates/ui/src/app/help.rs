@@ -146,6 +146,7 @@ pub(super) fn sections(keymap: &keymap::Keymap, users: &[(String, String, String
         fixed("Connect to server (Ctrl+F7)", App::CONNECT_KEYS),
         fixed("Built-in terminal (F9)", App::TERM_KEYS),
         fixed("Settings (F10)", App::SETTINGS_KEYS),
+        fixed("\"Access denied\" question (after copy, move, delete, F7, F2)", App::ELEVATE_KEYS),
     ]);
     out
 }

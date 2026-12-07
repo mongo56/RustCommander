@@ -2,6 +2,7 @@
 
 mod commands;
 mod dialogs;
+mod elevate;
 mod drag;
 mod handle;
 mod icons;
@@ -432,6 +433,9 @@ enum Dialog {
     QuitTerms,
     /// Ctrl+Z: "Undo: `what`?" (the newest undo step).
     Undo { what: String },
+    /// Access was denied to `count` items: run `job` (restricted to them)
+    /// as administrator? (`elevate.rs`)
+    Elevate { job: Job, count: usize },
 }
 
 /// The path bar of one side being edited, with folder suggestions.
@@ -568,6 +572,11 @@ struct RunningJob {
     started: Instant,
     /// Name to put the cursor on in a side once the job is done.
     focus: Option<(usize, String)>,
+    /// The job, kept to retry what was denied as administrator (only kinds
+    /// the administrator helper runs, and not for jobs already run by it).
+    retry: Option<Job>,
+    /// Runs in the administrator helper.
+    elevated: bool,
 }
 
 #[derive(Debug, Clone)]

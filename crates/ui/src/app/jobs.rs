@@ -16,6 +16,7 @@ impl App {
         let id = self.next_job_id;
         self.next_job_id += 1;
         let done_verb = job.done_verb();
+        let retry = elevate::retry_copy(&job);
 
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         let handle = ops::spawn_with(job, overwrite, move |event| {
@@ -31,6 +32,8 @@ impl App {
             conflict: None,
             started: Instant::now(),
             focus: None,
+            retry,
+            elevated: false,
         });
         Task::run(rx, move |event| Message::Job(id, event))
     }
@@ -61,12 +64,22 @@ impl App {
                 if let Some((side, name)) = job.focus.filter(|_| outcome.errors.is_empty()) {
                     self.focus_after_reload(side, &name);
                 }
-                self.status = Some(summarize(job.done_verb, &outcome));
+                let mut status = summarize(job.done_verb, &outcome);
+                if job.elevated {
+                    status.0.insert_str(0, "As administrator (can't be undone): ");
+                }
+                self.status = Some(status);
                 let task = self.archive_edit_job_done(id, &outcome);
                 let du = self.du_job_done(id, self.status.clone());
                 let next = self.sync_job_done(id, &outcome);
                 self.after_change();
-                return Task::batch([task, du, next]);
+                let elevate = match &job.retry {
+                    Some(retry) if !outcome.denied.is_empty() && !outcome.cancelled => {
+                        self.offer_elevation(retry, &outcome.denied)
+                    }
+                    _ => Task::none(),
+                };
+                return Task::batch([task, du, next, elevate]);
             }
         }
         Task::none()
