@@ -291,6 +291,13 @@ pub struct App {
     term_slide: Option<(Instant, bool)>,
     /// The drop-down's bottom edge is being dragged.
     term_drop_drag: bool,
+    /// The terminals' own window while they are detached (`DetachTerminal`,
+    /// `term_window.rs`).
+    term_win: Option<term::TermWindow>,
+    /// Files dropped on it, typed in once the drop's last event is in.
+    term_win_dropped: Vec<PathBuf>,
+    /// A terminal was shown in it: raise it after this update.
+    raise_term_win: bool,
     /// (folder, name): put the cursor on `name` once a background listing
     /// of `folder` arrives (after a job on a server).
     focus_after_listing: Vec<(PathBuf, String)>,
@@ -614,6 +621,8 @@ pub enum Message {
     Sort(usize, SortKey),
     Resized(Size),
     CloseRequested,
+    /// An event from a window other than the main one (`term_window.rs`).
+    Window(window::Id, Box<Message>),
     /// Quitting, with the window position read just before.
     Quit(Option<rc_platform::Placement>),
     TabSelect(usize, usize),
@@ -833,6 +842,9 @@ impl App {
             next_term_id: 1,
             term_last: None,
             term_drop: None,
+            term_win: None,
+            term_win_dropped: Vec::new(),
+            raise_term_win: false,
             term_drop_keys: false,
             term_drop_h: session.as_ref().and_then(|s| s.terminal_drop).map_or(term::DROP_DEFAULT_H, term::drop_clamp_h),
             term_slide: None,
@@ -883,15 +895,15 @@ impl App {
         theme::theme()
     }
 
-    /// The view of window `window` (`main` runs iced as a daemon); there is
-    /// only the main window so far.
-    pub fn window_view(&self, _window: window::Id) -> iced::Element<'_, Message> {
-        self.view()
+    /// The view of window `window` (`main` runs iced as a daemon): the main
+    /// window, or the detached terminal window.
+    pub fn window_view(&self, window: window::Id) -> iced::Element<'_, Message> {
+        if window == self.main_window { self.view() } else { self.term_window_view() }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
-            main_only(self.main_window, event::listen_with(|event, status, window| match event {
+            by_window(self.main_window, event::listen_with(|event, status, window| match event {
                 Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, modifiers, text, .. }) => {
                     Some((window, Message::Key(
                         key,
@@ -922,8 +934,8 @@ impl App {
                 Event::Window(window::Event::FilesHoveredLeft) => Some((window, Message::HoverLeft)),
                 _ => None,
             })),
-            main_only(self.main_window, window::resize_events().map(|(id, size)| (id, Message::Resized(size)))),
-            main_only(self.main_window, window::close_requests().map(|id| (id, Message::CloseRequested))),
+            by_window(self.main_window, window::resize_events().map(|(id, size)| (id, Message::Resized(size)))),
+            by_window(self.main_window, window::close_requests().map(|id| (id, Message::CloseRequested))),
             watch::drives().map(Message::DrivesChanged),
         ];
         // Ctrl+wheel zooms images; the zoomed image's scrollable captures the
@@ -1003,6 +1015,11 @@ impl App {
     // ---- update -----------------------------------------------------------
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_inner(message);
+        self.after_update(task)
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         let changed = match &message {
             Message::FsChanged(path) => Some(path.clone()),
             _ => None,
@@ -1040,7 +1057,10 @@ impl App {
         self.sync_grids();
         match message {
             Message::Thumb(key, handle) => self.thumb_done(key, handle),
-            Message::Key(key, physical, mods, text, captured) => return self.on_key(key, physical, mods, text, captured),
+            Message::Key(key, physical, mods, text, captured) => {
+                return self.on_key_in(false, key, physical, mods, text, captured);
+            }
+            Message::Window(id, msg) => return self.window_event(id, *msg),
             Message::KeyReleased(key) => {
                 if let keyboard::Key::Named(Named::Enter) = key {
                     self.leaked_enter = false;
@@ -1719,8 +1739,11 @@ impl App {
         ("Tab bar: click, middle-click", "Switch tab, close tab"),
     ];
 
-    fn on_key(
+    /// A key press in the main window, or (`in_term_win`) in the detached
+    /// terminal window.
+    fn on_key_in(
         &mut self,
+        in_term_win: bool,
         key: keyboard::Key,
         physical: keyboard::key::Physical,
         mods: keyboard::Modifiers,
@@ -1739,7 +1762,7 @@ impl App {
         // comes before the `Focused` event); ignore it, and for Enter also its
         // auto-repeats until the key-up, so a terminal's `exit` + Enter doesn't
         // open the selected file.
-        if !self.focused {
+        if !(if in_term_win { self.term_area_focused() } else { self.focused }) {
             if named == Some(Named::Enter) {
                 self.leaked_enter = true;
             }
@@ -1750,7 +1773,12 @@ impl App {
         }
 
         // A pending overwrite question blocks everything else.
-        let pending = self.jobs.iter().find_map(|j| j.conflict.as_ref().map(|c| (j.id, c.resumable)));
+        // (Shown in the main window: the terminal window's keys don't answer it.)
+        let pending = self
+            .jobs
+            .iter()
+            .find_map(|j| j.conflict.as_ref().map(|c| (j.id, c.resumable)))
+            .filter(|_| !in_term_win);
         if let Some((id, resumable)) = pending {
             if escape {
                 return self.update(Message::Answer(id, Resolution::Cancel));
@@ -1778,13 +1806,24 @@ impl App {
         }
         // Keys bound by their place (the key left of 1 slides the terminal
         // down or up): over the panels and terminals, not while typing in a box.
-        if !captured && self.dialog.is_none() && matches!(self.screen, None | Some(Screen::Term(_))) {
+        if !captured && self.dialog.is_none() && (in_term_win || matches!(self.screen, None | Some(Screen::Term(_)))) {
             if let Some(cmd) = self.keymap.command_physical(&physical, mods) {
                 // On some layouts (Slovenian: `¸`) the key is a dead key that
                 // would otherwise change the next letter typed.
                 rc_platform::clear_dead_key();
                 return self.run(cmd);
             }
+        }
+        // A terminal's close question shows in the window it was asked in.
+        let term_question = matches!(self.dialog, Some(Dialog::CloseTerm { .. })) && self.term_win.is_some();
+        if in_term_win && !term_question {
+            if self.dialog.is_some() || named.is_some_and(is_modifier_key) {
+                return Task::none();
+            }
+            return self.term_key(&key, mods, text.as_deref());
+        }
+        if term_question && !in_term_win {
+            return Task::none();
         }
         // The drop-down terminal with the keys gets them all (like the full-window one).
         if self.screen.is_none() && self.dialog.is_none() && self.drop_keys_term().is_some() {
@@ -1795,7 +1834,7 @@ impl App {
         }
         // (A dialog over a terminal or the disk usage tool gets the keys itself.)
         let dialog_over = self.dialog.is_some() && (self.screen.term().is_some() || self.screen.disk_usage().is_some());
-        if self.screen.is_some() && !dialog_over {
+        if self.screen.is_some() && !dialog_over && !in_term_win {
             if named.is_some_and(is_modifier_key) {
                 return Task::none();
             }
@@ -2155,6 +2194,7 @@ impl App {
             InternalTerminal => return self.open_term(),
             DropTerminal => return self.toggle_drop(),
             ToggleTerminal => return self.toggle_term(),
+            DetachTerminal => return self.toggle_detach(),
             NewTerminal => return self.new_term(),
             NextTerminal | PrevTerminal => {
                 self.cycle_term(if cmd == NextTerminal { 1 } else { -1 });
@@ -4746,11 +4786,11 @@ fn list_drives() -> Task<Message> {
     )
 }
 
-/// The messages of `sub` that come from window `main` (the others are
-/// dropped). `listen_with` and `map` take only non-capturing functions,
-/// so the id is passed in through `Subscription::with`.
-fn main_only(main: window::Id, sub: Subscription<(window::Id, Message)>) -> Subscription<Message> {
-    sub.with(main).filter_map(|(main, (id, msg))| (id == main).then_some(msg))
+/// The messages of `sub`: as they are from window `main`, wrapped in
+/// `Message::Window` from the others. `listen_with` and `map` take only
+/// non-capturing functions, so the id is passed in through `Subscription::with`.
+fn by_window(main: window::Id, sub: Subscription<(window::Id, Message)>) -> Subscription<Message> {
+    sub.with(main).map(|(main, (id, msg))| if id == main { msg } else { Message::Window(id, Box::new(msg)) })
 }
 
 /// Whether `main` creates the window hidden, for [`restore_window`] to move

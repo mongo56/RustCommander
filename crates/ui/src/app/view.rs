@@ -98,7 +98,11 @@ impl App {
             .jobs
             .iter()
             .find_map(|j| j.conflict.as_ref().map(|c| self.conflict_view(j.id, c)))
-            .or_else(|| self.dialog.as_ref().map(|d| self.dialog_view(d)));
+            .or_else(|| {
+                // A terminal's close question shows in the detached terminal window.
+                let elsewhere = |d: &&Dialog| self.term_win.is_some() && matches!(d, Dialog::CloseTerm { .. });
+                self.dialog.as_ref().filter(|d| !elsewhere(d)).map(|d| self.dialog_view(d))
+            });
 
         // A divider being dragged with the software renderer.
         let base = match self.split_ghost {
@@ -909,7 +913,7 @@ impl App {
         container(content).padding(20).width(Length::Fixed(520.0)).style(theme::dialog).into()
     }
 
-    fn dialog_view<'a>(&'a self, dialog: &'a Dialog) -> Element<'a, Message> {
+    pub(in crate::app) fn dialog_view<'a>(&'a self, dialog: &'a Dialog) -> Element<'a, Message> {
         match dialog {
             Dialog::Hotlist(menu) => return self.hotlist_view(menu),
             Dialog::History { selected } => return self.history_view(*selected),

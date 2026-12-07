@@ -16,6 +16,9 @@
 
 #[path = "term_drop.rs"]
 mod drop;
+#[path = "term_window.rs"]
+mod detached;
+pub(super) use detached::TermWindow;
 pub(super) use drop::{clamp_h as drop_clamp_h, DEFAULT_H as DROP_DEFAULT_H};
 
 use super::*;
@@ -389,6 +392,11 @@ pub enum TermMsg {
     OpenLink(LinkTarget),
     /// Ctrl+wheel in terminal `id`'s grid: font size steps (`zoom_term`).
     Zoom(u64, i32),
+    /// The tabs' button that moves the terminals into a window of their
+    /// own or back (`DetachTerminal`).
+    Detach,
+    /// Files were dropped on the detached terminal window (`window_event`).
+    WindowDrop,
 }
 
 /// What the mouse did in the grid; cells are viewport positions.
@@ -1380,7 +1388,7 @@ impl App {
     /// (`terminal_cursor_blink`, and the program didn't ask for a steady one).
     pub(super) fn blink_ticks(&self) -> Option<Subscription<Message>> {
         let id = self.keys_term()?;
-        if !self.focused {
+        if !self.term_area_focused() {
             return None;
         }
         let frame = &self.term(id)?.frame;
@@ -2768,7 +2776,7 @@ impl App {
         self.next_term_id += 1;
         // The grid widget reports the size it really gets on the next frame.
         let m = self.term_metrics_at(self.term_zoom);
-        let (cols, lines) = m.grid_size(Size::new(self.window_width, self.window_height));
+        let (cols, lines) = m.grid_size(self.term_area());
         match TermSession::spawn(id, shell, dir, &m, cols, lines) {
             Ok(mut session) => {
                 session.zoom = self.term_zoom;
@@ -2874,7 +2882,7 @@ impl App {
     /// The terminal that has the focus (it gets the keys and the window has
     /// the focus), if any.
     pub(super) fn focused_term(&self) -> Option<u64> {
-        self.keys_term().filter(|_| self.focused)
+        self.keys_term().filter(|_| self.term_area_focused())
     }
 
     /// Reports the focus to every terminal whose program asked for reports
@@ -2890,6 +2898,7 @@ impl App {
     /// another tool covers the drop-down, nor while it slides up.
     fn drawn_terms(&self) -> Vec<u64> {
         let looking = match self.screen {
+            _ if self.term_win.is_some() => true,
             Some(Screen::Term(_)) => true,
             None => !self.drop_closing(),
             _ => false,
@@ -2946,6 +2955,10 @@ impl App {
     /// Shows the tab holding terminal `id` in the whole window, with `id`
     /// focused (the drop-down goes up at once).
     pub(super) fn show_term(&mut self, id: u64) {
+        if self.term_win.is_some() {
+            self.show_detached(id);
+            return;
+        }
         if !self.focus_term(id) {
             return;
         }
@@ -2960,6 +2973,7 @@ impl App {
     /// while it shows one (or another tool), else in the drop-down.
     pub(super) fn show_in_place(&mut self, id: u64) {
         match self.screen {
+            _ if self.term_win.is_some() => self.show_detached(id),
             None => self.show_drop(id, true),
             _ => self.show_term(id),
         }
@@ -3020,6 +3034,10 @@ impl App {
     /// `ToggleTerminal`: the panels from the whole-window terminal, else
     /// like F9.
     pub(super) fn toggle_term(&mut self) -> Task<Message> {
+        // Detached: between the two windows.
+        if self.term_win.as_ref().is_some_and(|w| w.focused) {
+            return self.focus_main();
+        }
         if self.screen.term().is_some() {
             self.hide_term();
             return Task::none();
@@ -3290,7 +3308,7 @@ impl App {
 
     /// Shows `id` where the closed terminal was shown (whole window or drop-down).
     fn show_shown_again(&mut self, id: u64) {
-        if self.screen.term().is_some() {
+        if self.screen.term().is_some() || self.term_win.is_some() {
             self.show_term(id);
         } else if self.term_drop.is_some() {
             self.show_drop(id, false);
@@ -3316,7 +3334,7 @@ impl App {
         let drawn = self.drawn_terms();
         let has_focus = self.focused_term();
         // Whether a cue for terminal `id` is wanted (the user doesn't look at it).
-        let focused = self.focused;
+        let focused = self.term_area_focused();
         let cue = |id: u64| wants_cue(drawn.contains(&id), focused);
         // Flash the taskbar button (a new cue while the window isn't focused).
         let flash_on = self.config.terminal_bell_flash;
@@ -3326,7 +3344,10 @@ impl App {
                 self.leave_edits();
                 self.show_in_place(id);
             }
+            TermMsg::Show(None) if self.term_win.is_some() => return self.focus_main(),
             TermMsg::Show(None) => self.hide_any_term(),
+            TermMsg::Detach => return self.toggle_detach(),
+            TermMsg::WindowDrop => return self.window_drop(),
             TermMsg::New => return self.new_term(),
             TermMsg::Full(true) => {
                 if let Some(id) = self.shown_term() {
@@ -3524,7 +3545,7 @@ impl App {
             }
         }
         if flash {
-            return iced::window::run(self.main_window, |h| rc_platform::flash_taskbar(super::native_handle(h)))
+            return iced::window::run(self.term_area_window(), |h| rc_platform::flash_taskbar(super::native_handle(h)))
                 .discard();
         }
         Task::none()
@@ -3566,6 +3587,7 @@ impl App {
             Command::TerminalZoomIn,
             Command::TerminalZoomOut,
             Command::TerminalZoomReset,
+            Command::DetachTerminal,
             Command::NextTab,
             Command::PrevTab,
             // Settings (F10); closing them comes back here.
@@ -3670,7 +3692,7 @@ impl App {
         let bindings = self.keymap.bindings();
         let back = keymap::Keymap::keys_for(&bindings, Command::ToggleTerminal).first().map(|k| k.to_string());
         // The terminal area's width, less the footer's padding and spacing.
-        let total = self.window_width - 20.0 - 12.0;
+        let total = self.term_area().width - 20.0 - 12.0;
         // The keys are in the tabs' "(?)"; a footer only points out a missing way back.
         let footer = back.is_none().then(|| {
             row![
@@ -3740,7 +3762,7 @@ impl App {
     fn term_pane(&self, id: u64, focus: bool, frame: Option<bool>) -> Element<'_, Message> {
         let Some(t) = self.term(id) else { return sized_space(Length::Fill, Length::Fill).into() };
         // An unfocused pane draws its cursor hollow, like an unfocused window.
-        let focused = self.focused && focus;
+        let focused = self.term_area_focused() && focus;
         let cursor_off = self.term_blink.off && focused && t.frame.cursor_blinks && self.config.terminal_cursor_blink;
         let grid = Element::new(Grid { id, frame: &t.frame, focused, cursor_off, metrics: self.term_metrics(id) });
         // The bar's position is the history line at the top of the view.

@@ -34,7 +34,7 @@ const TITLE_CHARS: usize = 30;
 /// A tab's label: the title the running program set (Claude Code's task,
 /// with its working / waiting sign), else the folder and the program. Only
 /// while a program runs: the shell leaves an ended program's title behind.
-fn tab_label(t: &TermSession) -> String {
+pub(super) fn tab_label(t: &TermSession) -> String {
     match t.osc_title.as_deref().filter(|_| t.program.is_some()) {
         Some(title) => cut(title.trim(), TITLE_CHARS),
         None => term_label(&t.dir, t.program.as_deref(), LABEL_CHARS),
@@ -121,6 +121,9 @@ impl App {
     /// The terminal shown: in the whole window, else in the drop-down (also
     /// while another tool covers it or it slides up).
     pub(in crate::app) fn shown_term(&self) -> Option<u64> {
+        if let Some(w) = &self.term_win {
+            return Some(w.term);
+        }
         match &self.screen {
             Some(Screen::Term(id)) => Some(*id),
             _ => self.term_drop,
@@ -135,6 +138,9 @@ impl App {
     /// The terminal that gets the keys: the whole-window one, or the
     /// drop-down's while it has them.
     pub(in crate::app) fn keys_term(&self) -> Option<u64> {
+        if let Some(w) = &self.term_win {
+            return Some(w.term);
+        }
         match &self.screen {
             Some(Screen::Term(id)) => Some(*id),
             _ => self.drop_keys_term(),
@@ -152,6 +158,14 @@ impl App {
     /// drop-down.
     pub(in crate::app) fn toggle_drop(&mut self) -> Task<Message> {
         self.leave_edits();
+        // Detached: the key switches between the two windows.
+        if let Some(w) = &self.term_win {
+            if w.focused {
+                return self.focus_main();
+            }
+            self.show_term(w.term);
+            return Task::none();
+        }
         match self.screen {
             Some(Screen::Term(id)) => {
                 self.screen = None;
@@ -183,6 +197,10 @@ impl App {
     /// Shows the tab holding terminal `id` in the drop-down, focused and
     /// with the keys; it slides down if it was up and `slide`.
     pub(in crate::app) fn show_drop(&mut self, id: u64, slide: bool) {
+        if self.term_win.is_some() {
+            self.show_term(id);
+            return;
+        }
         if !self.focus_term(id) {
             return;
         }
@@ -459,7 +477,13 @@ impl App {
             };
             Self::tipped_text(b.into(), tip, tooltip::Position::Bottom)
         };
-        let (switch, hide) = if full {
+        let detach = action("Window", TermMsg::Detach, Command::DetachTerminal, "Move the terminals to a window of their own");
+        let (switch, hide) = if self.term_win.is_some() {
+            (
+                action("Dock", TermMsg::Detach, Command::DetachTerminal, "Put the terminals back into the main window"),
+                action("Panels", TermMsg::Show(None), Command::ToggleTerminal, "To the main window; the terminals keep running"),
+            )
+        } else if full {
             (
                 action("Drop down", TermMsg::Full(false), Command::DropTerminal, "Show the terminal over the panels"),
                 action("Panels", TermMsg::Show(None), Command::ToggleTerminal, "Back to the panels; the terminal keeps running"),
@@ -470,14 +494,11 @@ impl App {
                 action("Hide", TermMsg::Show(None), Command::DropTerminal, "Slide the terminal up; it keeps running"),
             )
         };
-        let bar = row![
-            container(tabs).width(Length::Fill).clip(true),
-            container(keys).padding([0, 4]),
-            switch,
-            hide,
-        ]
-        .spacing(4)
-        .align_y(iced::Alignment::Center);
+        let mut bar = row![container(tabs).width(Length::Fill).clip(true), container(keys).padding([0, 4])];
+        if self.term_win.is_none() {
+            bar = bar.push(detach);
+        }
+        let bar = bar.push(switch).push(hide).spacing(4).align_y(iced::Alignment::Center);
         container(bar)
             .padding(Padding { top: 4.0, right: 8.0, bottom: 0.0, left: 8.0 })
             .width(Length::Fill)

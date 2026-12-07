@@ -1,10 +1,12 @@
-param([string[]]$Steps, [int]$ProcessId = 0)
+param([string[]]$Steps, [int]$ProcessId = 0, [long]$Hwnd = 0)
 # Drives only a test build: pass -ProcessId, or exactly one rustcommander.exe
 # started from this repo (target\...) must be running. The user's installed
 # copy is never touched.
 # Steps: keys:<SendKeys> | wait:<ms> | shot:<name> | click:x,y | sclick:x,y (Shift+click) | mclick:x,y (middle) | dclick:x,y | rclick:x,y | wheel:x,y,notches[,ctrl]
 #        drag:x1,y1,x2,y2[,shift] + drop | rdrag:x1,y1,x2,y2 + rdrop (right button)
 # Coordinates are relative to the window's top-left corner (as in screenshots).
+# -Hwnd: drive that top-level window of the process (e.g. the detached terminal
+# window) instead of its main window; it must belong to the process.
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public class W4 {
@@ -15,6 +17,7 @@ public class W4 {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -40,6 +43,11 @@ while ($p.MainWindowHandle -eq [IntPtr]::Zero) {
   Start-Sleep -Milliseconds 200; $p.Refresh()
 }
 $h = $p.MainWindowHandle
+if ($Hwnd) {
+  $owner = [uint32]0; [W4]::GetWindowThreadProcessId([IntPtr]$Hwnd, [ref]$owner) | Out-Null
+  if ($owner -ne $p.Id) { throw "Window $Hwnd doesn't belong to PID $($p.Id); refusing to drive it." }
+  $h = [IntPtr]$Hwnd
+}
 # Windows' foreground lock refuses SetForegroundWindow from a background
 # process (it only flashes the taskbar button). Try plain, then attached to
 # the foreground thread's input, then after a synthetic Alt (which makes us

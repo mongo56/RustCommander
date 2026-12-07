@@ -117,7 +117,7 @@ pub(super) fn group_of(cmd: Command) -> Group {
         CompareDirs | CompareDirsOptions | SyncFolders | CompareFiles | CalcChecksum | VerifyChecksum | FindFiles
         | DiskUsage => Group::Tools,
         NewTab | CloseTab | NextTab | PrevTab | OpenInNewTab => Group::Tabs,
-        InternalTerminal | DropTerminal | ToggleTerminal | NewTerminal | NextTerminal | PrevTerminal | CloseTerminal
+        InternalTerminal | DropTerminal | ToggleTerminal | DetachTerminal | NewTerminal | NextTerminal | PrevTerminal | CloseTerminal
         | TerminalFolderToPanel | SendFolderToTerminal | SplitTerminalRight | SplitTerminalDown | FocusTerminalLeft
         | FocusTerminalRight | FocusTerminalUp | FocusTerminalDown | MoveTerminalLeft | MoveTerminalRight
         | MoveTerminalUp | MoveTerminalDown | ZoomTerminalPane | TerminalZoomIn | TerminalZoomOut | TerminalZoomReset

@@ -187,6 +187,9 @@ commands! {
         /// Switch between the panels and the built-in terminal in the whole
         /// window (Ctrl+Shift+F9).
         ToggleTerminal => "cm_ToggleTerminal", "Switch between the panels and the built-in terminal in the whole window (it keeps running)", "Switch";
+        /// Move the built-in terminals (all tabs and panes) into a window of
+        /// their own, or back into the main window.
+        DetachTerminal => "cm_DetachTerminal", "Move the built-in terminals into a window of their own, or back into the main window", "TermWin";
         /// Open another built-in terminal in the active panel's folder (the
         /// "+" of the terminal tabs; Ctrl+Shift+T).
         NewTerminal => "cm_NewTerminal", "Open another built-in terminal in this folder", "NewTerm";

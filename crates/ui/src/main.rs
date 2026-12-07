@@ -134,7 +134,7 @@ fn main() -> iced::Result {
         app::App::update,
         app::App::window_view,
     )
-        .title("RustCommander")
+        .title(app::App::window_title)
         .theme(app::App::theme)
         .subscription(app::App::subscription)
         .antialiasing(true)
