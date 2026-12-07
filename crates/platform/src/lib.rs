@@ -36,6 +36,8 @@ mod clipboard_win;
 #[cfg(windows)]
 mod drive_win;
 #[cfg(windows)]
+pub mod elevation;
+#[cfg(windows)]
 mod thumb_win;
 #[cfg(windows)]
 mod virtual_clip;

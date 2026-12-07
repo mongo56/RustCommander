@@ -18,6 +18,7 @@ use crate::remote;
 use crate::vfs::{self, LocalFs, Vfs};
 use crate::zip_edit::{Edits, Rewrite};
 use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -27,6 +28,8 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime};
 
 mod archive;
+#[cfg(windows)]
+pub mod elevated;
 mod local;
 mod server;
 mod virtual_paste;
@@ -40,7 +43,7 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(50);
 const READONLY: &str = "Only zip, 7z, tar and gz archives can be changed (not rar or ones inside those)";
 
 /// One top-level source and where it should end up (full path, not folder).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transfer {
     pub src: PathBuf,
     pub dst: PathBuf,
@@ -193,7 +196,7 @@ impl Control {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Progress {
     pub total_bytes: u64,
     pub done_bytes: u64,
@@ -215,7 +218,7 @@ impl Progress {
 }
 
 /// A file already exists at the destination.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Conflict {
     pub src: PathBuf,
     pub dst: PathBuf,
@@ -229,7 +232,7 @@ pub struct Conflict {
     pub resumable: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Resolution {
     Overwrite,
     OverwriteAll,
@@ -246,7 +249,7 @@ pub enum Resolution {
     Cancel,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Outcome {
     pub done_items: u64,
     pub done_bytes: u64,
@@ -256,7 +259,9 @@ pub struct Outcome {
     /// How to undo what the job did (Ctrl+Z): local renames, same-volume
     /// moves, copies to free places and recycling, of the items that
     /// completed. `None` when nothing can be undone, or the job overwrote
-    /// anything (what was overwritten is gone).
+    /// anything (what was overwritten is gone). Not sent by the
+    /// administrator helper (`elevated`).
+    #[serde(skip)]
     pub undo: Option<crate::undo::UndoStep>,
 }
 

@@ -57,7 +57,34 @@ fn print_version() {
     println!("{line}");
 }
 
+/// `rustcommander.exe --elevated-job <pipe>`: the administrator helper
+/// (`rc_core::ops::elevated`) runs one job for the process that started it
+/// and exits, without a window. Exactly these two arguments, else refused.
+#[cfg(windows)]
+fn run_elevated_job() -> i32 {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let pipe = match args.as_slice() {
+        [_, pipe] => pipe.to_str(),
+        _ => None,
+    };
+    let Some(pipe) = pipe else {
+        eprintln!("usage: rustcommander {} <pipe name>", rc_core::ops::elevated::HELPER_SWITCH);
+        return 2;
+    };
+    match rc_core::ops::elevated::run_helper(pipe) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("rustcommander: elevated job: {e}");
+            1
+        }
+    }
+}
+
 fn main() -> iced::Result {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|a| a == rc_core::ops::elevated::HELPER_SWITCH) {
+        std::process::exit(run_elevated_job());
+    }
     startup::init();
     if std::env::args().skip(1).any(|a| a == "--version" || a == "-V") {
         print_version();
