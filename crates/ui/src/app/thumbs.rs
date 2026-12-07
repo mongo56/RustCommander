@@ -462,7 +462,7 @@ mod tests {
         // Settings from an empty folder, never the user's.
         std::env::set_var("APPDATA", root.join("appdata"));
         crate::app::load_fonts();
-        let (mut app, _) = App::new(None);
+        let (mut app, _) = App::new(None, Default::default());
         let size = Size::new(1600.0, 1000.0);
         (app.window_width, app.window_height) = (size.width, size.height);
         for side in 0..2 {

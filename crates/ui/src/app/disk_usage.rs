@@ -838,13 +838,9 @@ impl App {
             return Task::none();
         };
         let items = vec![path];
-        window::oldest()
-            .and_then(move |id| {
-                let (folder, items) = (folder.clone(), items.clone());
-                window::run(id, move |w| {
-                    rc_platform::show_context_menu(native_handle(w), &folder, &items, extended, None)
-                })
-            })
+        window::run(self.main_window, move |w| {
+            rc_platform::show_context_menu(native_handle(w), &folder, &items, extended, None)
+        })
             .map(|result| Message::DiskUsage(DuMsg::ContextDone(result)))
     }
 

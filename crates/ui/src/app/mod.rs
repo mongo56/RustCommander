@@ -114,6 +114,9 @@ pub struct App {
     /// When each drive's icon was last read again (`refresh_drive_icon`).
     drive_icon_at: HashMap<String, Instant>,
     status: Option<(String, Tone)>,
+    /// The main window (file panels). `main` runs iced as a daemon, so
+    /// `new` opens it; native calls needing an HWND go to this one.
+    main_window: window::Id,
     window_width: f32,
     window_height: f32,
     last_click: Option<(usize, usize, Instant)>,
@@ -717,7 +720,8 @@ impl App {
         self.status = Some((text.into(), Tone::Error));
     }
 
-    pub fn new(session: Option<Session>) -> (Self, Task<Message>) {
+    pub fn new(session: Option<Session>, settings: window::Settings) -> (Self, Task<Message>) {
+        let (main_window, open) = window::open(settings);
         let home = rc_platform::home_dir();
         let left = std::env::current_dir().ok().or_else(|| home.clone());
         let right = home.clone().or_else(|| left.clone());
@@ -746,6 +750,7 @@ impl App {
             drive_labels: HashMap::new(),
             drive_icon_at: HashMap::new(),
             status: None,
+            main_window,
             window_width: width,
             window_height: height,
             last_click: None,
@@ -863,50 +868,62 @@ impl App {
         // A tab restored on the Network list searches at once.
         let net_shown = (0..2).any(|side| vfs::is_network(&app.panel(side).path));
         let net = if net_shown { app.start_net_search() } else { Task::none() };
+        // Placing the hidden window has to wait until it exists.
         let show = match app.placement {
-            Some(p) if hidden_until_placed(&session) => restore_window(p),
+            Some(p) if hidden_until_placed(&session) => restore_window(main_window, p),
             _ => Task::none(),
         };
+        let show = open.discard().chain(show);
         let check = app.startup_update_check();
         crate::startup::mark("App::new done");
         (app, Task::batch([show, tabs, list_drives(), check, net]))
     }
 
-    pub fn theme(&self) -> Theme {
+    pub fn theme(&self, _window: window::Id) -> Theme {
         theme::theme()
+    }
+
+    /// The view of window `window` (`main` runs iced as a daemon); there is
+    /// only the main window so far.
+    pub fn window_view(&self, _window: window::Id) -> iced::Element<'_, Message> {
+        self.view()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
-            event::listen_with(|event, status, _window| match event {
+            main_only(self.main_window, event::listen_with(|event, status, window| match event {
                 Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, modifiers, text, .. }) => {
-                    Some(Message::Key(
+                    Some((window, Message::Key(
                         key,
                         physical_key,
                         modifiers,
                         text.map(|t| t.to_string()),
                         status == event::Status::Captured,
-                    ))
+                    )))
                 }
-                Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) => Some(Message::KeyReleased(key)),
-                Event::Window(window::Event::Focused) => Some(Message::WindowFocused),
-                Event::Window(window::Event::Unfocused) => Some(Message::WindowUnfocused),
-                Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
-                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Message::MouseUp(false)),
-                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)) => Some(Message::MouseUp(true)),
+                Event::Keyboard(keyboard::Event::KeyReleased { key, .. }) => Some((window, Message::KeyReleased(key))),
+                Event::Window(window::Event::Focused) => Some((window, Message::WindowFocused)),
+                Event::Window(window::Event::Unfocused) => Some((window, Message::WindowUnfocused)),
+                Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some((window, Message::Modifiers(m))),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                    Some((window, Message::MouseUp(false)))
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)) => {
+                    Some((window, Message::MouseUp(true)))
+                }
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Back)) => {
-                    Some(Message::Run(Command::HistoryBack))
+                    Some((window, Message::Run(Command::HistoryBack)))
                 }
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Forward)) => {
-                    Some(Message::Run(Command::HistoryForward))
+                    Some((window, Message::Run(Command::HistoryForward)))
                 }
-                Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
-                Event::Window(window::Event::FileHovered(_)) => Some(Message::Hovered),
-                Event::Window(window::Event::FilesHoveredLeft) => Some(Message::HoverLeft),
+                Event::Window(window::Event::FileDropped(path)) => Some((window, Message::FileDropped(path))),
+                Event::Window(window::Event::FileHovered(_)) => Some((window, Message::Hovered)),
+                Event::Window(window::Event::FilesHoveredLeft) => Some((window, Message::HoverLeft)),
                 _ => None,
-            }),
-            window::resize_events().map(|(_id, size)| Message::Resized(size)),
-            window::close_requests().map(|_id| Message::CloseRequested),
+            })),
+            main_only(self.main_window, window::resize_events().map(|(id, size)| (id, Message::Resized(size)))),
+            main_only(self.main_window, window::close_requests().map(|id| (id, Message::CloseRequested))),
             watch::drives().map(Message::DrivesChanged),
         ];
         // Ctrl+wheel zooms images; the zoomed image's scrollable captures the
@@ -1339,10 +1356,7 @@ impl App {
                 self.dropped.push(path);
                 // Several events arrive for one drop; ask for the position once.
                 if self.dropped.len() == 1 {
-                    return window::oldest()
-                        .and_then(|id| {
-                            window::run(id, |h| rc_platform::cursor_in_window(native_handle(h)))
-                        })
+                    return window::run(self.main_window, |h| rc_platform::cursor_in_window(native_handle(h)))
                         .map(Message::DropPosition);
                 }
             }
@@ -1355,7 +1369,7 @@ impl App {
                 // A drop from another app leaves that app in front, which
                 // can hide our drop menu or Copy dialog: come to the front
                 // first (winit's focus gets past Windows' foreground lock).
-                let focus = window::oldest().and_then(window::gain_focus);
+                let focus = window::gain_focus(self.main_window);
                 // On the terminal (whole window, or the drop-down down to its bottom edge).
                 let on_drop = self.drop_bottom().is_some_and(|bottom| position.is_some_and(|(_, y)| y < bottom));
                 if matches!(self.screen, Some(Screen::Term(_))) || on_drop {
@@ -3123,8 +3137,7 @@ impl App {
     /// Right-button drop: our own small menu (Copy here / Move here / More
     /// options / Cancel). Copy and Move use the app's transfer dialog and job.
     fn right_drop(&self, drop: RightDrop) -> Task<Message> {
-        window::oldest()
-            .and_then(|id| window::run(id, |handle| rc_platform::drop_choice(native_handle(handle))))
+        window::run(self.main_window, |handle| rc_platform::drop_choice(native_handle(handle)))
             .map(move |choice| Message::RightDropPicked(Box::new(drop.clone()), choice))
     }
 
@@ -3132,13 +3145,9 @@ impl App {
     /// folder. `(folder, items)` is the drop's data object: from inside our
     /// window `shell_items` picks it; an outside drop hands over its own.
     fn drop_menu(&self, side: usize, folder: PathBuf, items: Vec<PathBuf>, target: PathBuf) -> Task<Message> {
-        window::oldest()
-            .and_then(move |id| {
-                let (folder, items, target) = (folder.clone(), items.clone(), target.clone());
-                window::run(id, move |handle| {
-                    rc_platform::drop_menu(native_handle(handle), &folder, &items, &target)
-                })
-            })
+        window::run(self.main_window, move |handle| {
+            rc_platform::drop_menu(native_handle(handle), &folder, &items, &target)
+        })
             .map(move |result| Message::DropMenuDone(side, result))
     }
 
@@ -3162,13 +3171,9 @@ impl App {
             }
         }
         let n = items.len();
-        window::oldest()
-            .and_then(move |id| {
-                let items = items.clone();
-                window::run(id, move |handle| {
-                    rc_platform::set_clipboard_files(native_handle(handle), &items, cut)
-                })
-            })
+        window::run(self.main_window, move |handle| {
+            rc_platform::set_clipboard_files(native_handle(handle), &items, cut)
+        })
             .map(move |result| Message::ClipboardSet(result.map(|()| n), cut))
     }
 
@@ -3195,13 +3200,9 @@ impl App {
     }
 
     fn drag_out(&self, side: usize, folder: PathBuf, items: Vec<PathBuf>) -> Task<Message> {
-        window::oldest()
-            .and_then(move |id| {
-                let (folder, items) = (folder.clone(), items.clone());
-                window::run(id, move |handle| {
-                    rc_platform::drag_out(native_handle(handle), &folder, &items)
-                })
-            })
+        window::run(self.main_window, move |handle| {
+            rc_platform::drag_out(native_handle(handle), &folder, &items)
+        })
             .map(move |result| Message::DragOutDone(side, result))
     }
 
@@ -3344,23 +3345,19 @@ impl App {
         // (Items from an archive are temp copies: nothing to follow there.)
         let snap = (!in_archive).then(|| MenuSnap { background, folder: folder.clone(), before: before.clone() });
 
-        window::oldest()
-            .and_then(move |id| {
-                let (folder, items, before) = (folder.clone(), items.clone(), before.clone());
-                window::run(id, move |handle| {
-                    let result =
-                        rc_platform::show_context_menu(native_handle(handle), &folder, &items, extended, script);
-                    // What the menu created at once (New > Folder, New > Text
-                    // Document, Create shortcut, ...).
-                    let made = match (&result, in_archive) {
-                        (Ok(MenuAction::Invoked(_)), false) => {
-                            single_new(&before, &entry_names(&folder)).map(|one| folder.join(one))
-                        }
-                        _ => None,
-                    };
-                    (result, made)
-                })
-            })
+        window::run(self.main_window, move |handle| {
+            let result =
+                rc_platform::show_context_menu(native_handle(handle), &folder, &items, extended, script);
+            // What the menu created at once (New > Folder, New > Text
+            // Document, Create shortcut, ...).
+            let made = match (&result, in_archive) {
+                (Ok(MenuAction::Invoked(_)), false) => {
+                    single_new(&before, &entry_names(&folder)).map(|one| folder.join(one))
+                }
+                _ => None,
+            };
+            (result, made)
+        })
             .map(move |(result, made)| match result {
                 Ok(MenuAction::RunInTerminal | MenuAction::RunExternal) => {
                     Message::ContextDone(side, result, script_path.clone(), None)
@@ -3378,13 +3375,9 @@ impl App {
         let items = vec![PathBuf::from(drive)];
         let extended = self.modifiers.shift();
 
-        window::oldest()
-            .and_then(move |id| {
-                let (folder, items) = (folder.clone(), items.clone());
-                window::run(id, move |handle| {
-                    rc_platform::show_context_menu(native_handle(handle), &folder, &items, extended, None)
-                })
-            })
+        window::run(self.main_window, move |handle| {
+            rc_platform::show_context_menu(native_handle(handle), &folder, &items, extended, None)
+        })
             .map(move |result| Message::ContextDone(side, result, None, None))
     }
 
@@ -4107,12 +4100,7 @@ impl App {
     /// (`Message::Quit`).
     fn quit(&self) -> Task<Message> {
         self.net.cancel();
-        window::oldest()
-            .then(|id| match id {
-                Some(id) => window::run(id, |h| rc_platform::window_placement(native_handle(h))),
-                None => Task::done(None),
-            })
-            .map(Message::Quit)
+        window::run(self.main_window, |h| rc_platform::window_placement(native_handle(h))).map(Message::Quit)
     }
 
     /// After a folder on drive `path` listed: reads that drive's icon again
@@ -4758,6 +4746,13 @@ fn list_drives() -> Task<Message> {
     )
 }
 
+/// The messages of `sub` that come from window `main` (the others are
+/// dropped). `listen_with` and `map` take only non-capturing functions,
+/// so the id is passed in through `Subscription::with`.
+fn main_only(main: window::Id, sub: Subscription<(window::Id, Message)>) -> Subscription<Message> {
+    sub.with(main).filter_map(|(main, (id, msg))| (id == main).then_some(msg))
+}
+
 /// Whether `main` creates the window hidden, for [`restore_window`] to move
 /// it into place before it's first shown (no jump from the default spot).
 pub fn hidden_until_placed(session: &Option<Session>) -> bool {
@@ -4765,17 +4760,14 @@ pub fn hidden_until_placed(session: &Option<Session>) -> bool {
 }
 
 /// Moves the (hidden) window to its saved place and shows it.
-fn restore_window(p: rc_platform::Placement) -> Task<Message> {
-    window::oldest().then(move |id| match id {
-        Some(id) => window::run(id, move |h| {
-                crate::startup::mark("window placed");
-                rc_platform::restore_placement(native_handle(h), &p)
-            })
-            // Let winit know it's visible (and show it if placing failed).
-            .chain(window::set_mode(id, window::Mode::Windowed)),
-        None => Task::none(),
+fn restore_window(id: window::Id, p: rc_platform::Placement) -> Task<Message> {
+    window::run(id, move |h| {
+        crate::startup::mark("window placed");
+        rc_platform::restore_placement(native_handle(h), &p)
     })
     .discard()
+    // Let winit know it's visible (and show it if placing failed).
+    .chain(window::set_mode(id, window::Mode::Windowed))
 }
 
 /// Flips compare option `i`: 0 by content, 1 ignore date, 2 subfolders.

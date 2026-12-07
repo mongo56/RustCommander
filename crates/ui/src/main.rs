@@ -107,33 +107,36 @@ fn main() -> iced::Result {
     });
     let hidden = app::hidden_until_placed(&session);
     let session = std::cell::Cell::new(session);
-    iced::application(
+    let window = iced::window::Settings {
+        size,
+        min_size: Some(iced::Size::new(640.0, 400.0)),
+        icon: icon::window_icon(),
+        visible: !hidden,
+        // Windows 11: round the corners explicitly (the system default does for normal windows).
+        #[cfg(windows)]
+        platform_specific: iced::window::settings::platform::PlatformSpecific {
+            corner_preference: iced::window::settings::platform::CornerPreference::Round,
+            ..Default::default()
+        },
+        // Closing goes through the app so it can save the session.
+        exit_on_close_request: false,
+        ..Default::default()
+    };
+    let window = std::cell::Cell::new(Some(window));
+    // A daemon, so more windows can be opened (it opens none itself: `App::new`
+    // opens the main one, and quitting ends with `iced::exit`).
+    iced::daemon(
         move || {
-            startup::mark("iced started (window + renderer)");
+            startup::mark("iced started");
             app::load_fonts();
-            app::App::new(session.take())
+            app::App::new(session.take(), window.take().unwrap_or_default())
         },
         app::App::update,
-        app::App::view,
+        app::App::window_view,
     )
         .title("RustCommander")
         .theme(app::App::theme)
         .subscription(app::App::subscription)
-        .window(iced::window::Settings {
-            size,
-            min_size: Some(iced::Size::new(640.0, 400.0)),
-            icon: icon::window_icon(),
-            visible: !hidden,
-            // Windows 11: round the corners explicitly (the system default does for normal windows).
-            #[cfg(windows)]
-            platform_specific: iced::window::settings::platform::PlatformSpecific {
-                corner_preference: iced::window::settings::platform::CornerPreference::Round,
-                ..Default::default()
-            },
-            // Closing goes through the app so it can save the session.
-            exit_on_close_request: false,
-            ..Default::default()
-        })
         .antialiasing(true)
         // iced's default sans-serif is Fira Sans, which Windows lacks; cosmic-text
         // then fell back to Segoe UI word by word. Name it directly.

@@ -3524,8 +3524,7 @@ impl App {
             }
         }
         if flash {
-            return iced::window::oldest()
-                .and_then(|id| iced::window::run(id, |h| rc_platform::flash_taskbar(super::native_handle(h))))
+            return iced::window::run(self.main_window, |h| rc_platform::flash_taskbar(super::native_handle(h)))
                 .discard();
         }
         Task::none()

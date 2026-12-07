@@ -912,8 +912,7 @@ impl App {
                 if let Some(p) = &target {
                     self.tree_set_cursor(p.clone());
                 }
-                return window::oldest()
-                    .and_then(|id| window::run(id, |h| rc_platform::cursor_in_window(native_handle(h))))
+                return window::run(self.main_window, |h| rc_platform::cursor_in_window(native_handle(h)))
                     .map(move |pos| Message::Tree(TreeMsg::MenuAt(target.clone(), pos)));
             }
             TreeMsg::MenuAt(target, pos) => {
