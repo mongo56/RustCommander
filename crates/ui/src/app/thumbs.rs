@@ -110,7 +110,7 @@ impl<K: Hash + Eq + Clone, V> Lru<K, V> {
 
 /// What a thumbnail was made from: a changed file or size makes a new one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ThumbKey {
+pub struct ThumbKey {
     path: PathBuf,
     /// Modification time, ms since the epoch.
     modified: Option<i64>,

@@ -1,5 +1,5 @@
-//! Disk usage (Alt+Shift+F7): fills the window while open. Scans the folder
-//! under the cursor (or the panel's folder) on a worker thread
+//! Disk usage (Alt+Shift+F7): fills the window while open. Scans the panel's
+//! folder (or the one marked folder or archive) on a worker thread
 //! (`rc_core::disk_usage::scan`) and shows the whole tree as an outline,
 //! largest first, with each item's share of its folder, and below it as a
 //! treemap (one tile per file, coloured by extension; Z zooms it to a folder),
@@ -392,9 +392,9 @@ pub(super) struct DiskUsage {
     failed: Option<String>,
     /// `root` is inside an archive (or is one) or on a server.
     in_vfs: bool,
-    /// The folder scanned before Backspace moved the scan up to its parent:
-    /// the cursor goes there when the scan is done.
-    came_from: Option<PathBuf>,
+    /// Where the cursor goes when the scan is done: the panel's cursor item,
+    /// or the folder scanned before Backspace moved the scan up.
+    focus: Option<PathBuf>,
 }
 
 /// See `DiskUsage::rescanning`.
@@ -411,6 +411,25 @@ impl DiskUsage {
     /// through a `Vfs`, without sizes on disk or a shell menu.
     fn is_virtual(&self) -> bool {
         self.in_vfs
+    }
+
+    /// Puts the cursor on `focus` (or the nearest row above it shown, like a
+    /// file in a collapsed folder: its folder) once there is a tree.
+    fn take_focus(&mut self, rows: usize) {
+        let Some(s) = &self.scanned else { return };
+        let Some(path) = self.focus.take() else { return };
+        let mut node = s.tree.locate(&self.root, &path);
+        let row = loop {
+            if let Some(i) = s.outline.rows.iter().position(|r| r.0 == node) {
+                break i;
+            }
+            match s.tree.parent(node) {
+                Some(p) => node = p,
+                None => break 0,
+            }
+        };
+        self.cursor = row;
+        self.top = visible_start(0, row, rows, s.outline.rows.len());
     }
 
     /// The cursor is the tree row and the chosen extension. A note stays while a scan runs ("… scanning
@@ -521,18 +540,23 @@ impl App {
     pub(super) fn open_disk_usage(&mut self) -> Task<Message> {
         let side = self.ws.active;
         self.leave_edits();
+        let rows = self.du_rows();
         let panel = self.panel(side);
-        // An archive under the cursor is scanned like a folder when the panel
-        // could enter it (not one on a server). With items marked, the panel's
-        // own folder (a drive's root has no ".." to put the cursor on).
-        let root = match panel.current() {
-            _ if panel.selected_count() > 0 => panel.path.clone(),
+        // The panel's folder, with the tree's cursor on the panel's cursor
+        // item. One marked folder: that folder; one marked archive: the
+        // archive, like a folder, when the panel could enter it (not one on a
+        // server). Several marked: the panel's folder.
+        let marked = panel.selected_count();
+        let one = if marked == 1 { panel.targets().first().copied() } else { None };
+        let root = match one {
             Some(e) if e.kind == EntryKind::Dir => e.path.clone(),
             Some(e) if e.kind == EntryKind::File && vfs::is_archive_name(&e.name) && !remote::is_remote(&e.path) => {
                 e.path.clone()
             }
             _ => panel.path.clone(),
         };
+        let focus = if marked == 0 { panel.current() } else { None };
+        let focus = focus.filter(|e| e.kind != EntryKind::Parent).map(|e| e.path.clone());
         if vfs::is_net_listing(&root) || rc_core::mtp::is_list(&root) {
             self.info("Disk usage scans a folder or a share, not the network or device list");
             return Task::none();
@@ -560,11 +584,15 @@ impl App {
             rescanning: None,
             note: None,
             failed: None,
-            came_from: None,
+            focus: None,
         });
         du.hover = None;
         du.note = None;
         du.side = side;
+        du.focus = focus;
+        if reuse {
+            du.take_focus(rows);
+        }
         if du.is_virtual() {
             du.measure = Measure::Size;
         }
@@ -892,7 +920,7 @@ impl App {
             d.note = Some(("This is the top: there is no folder above it to scan".to_owned(), Tone::Info));
             return Task::none();
         };
-        d.came_from = Some(std::mem::replace(&mut d.root, parent));
+        d.focus = Some(std::mem::replace(&mut d.root, parent));
         d.in_vfs = vfs::in_archive(&d.root);
         if d.is_virtual() {
             d.measure = Measure::Size;
@@ -1002,14 +1030,8 @@ impl App {
                         d.running = None;
                         d.progress = None;
                         if let Some(TreeBox(tree)) = tree {
-                            let s = Scanned::new(tree, took, seq, d.measure);
-                            // After Backspace: the cursor on the folder scanned before.
-                            if let Some(from) = d.came_from.take() {
-                                let node = s.tree.locate(&d.root, &from);
-                                d.cursor = s.outline.rows.iter().position(|r| r.0 == node).unwrap_or(0);
-                                d.top = visible_start(0, d.cursor, rows, s.outline.rows.len());
-                            }
-                            d.scanned = Some(s);
+                            d.scanned = Some(Scanned::new(tree, took, seq, d.measure));
+                            d.take_focus(rows);
                         }
                     }
                 }
