@@ -85,16 +85,16 @@ impl App {
             let panel = self.panel(side);
             panel.targets().into_iter().filter(|e| e.kind == EntryKind::File).map(|e| e.path.clone()).collect()
         };
-        let mine = files(self.active);
-        if self.panel(self.active).selected_count() >= 2 {
+        let mine = files(self.ws.active);
+        if self.panel(self.ws.active).selected_count() >= 2 {
             return match <[PathBuf; 2]>::try_from(mine) {
                 Ok(pair) => Ok(pair),
                 Err(_) => Err("Select exactly two files to compare".into()),
             };
         }
-        let other = files(1 - self.active);
+        let other = files(1 - self.ws.active);
         match (mine.into_iter().next(), other.into_iter().next()) {
-            (Some(a), Some(b)) => Ok(if self.active == 0 { [a, b] } else { [b, a] }),
+            (Some(a), Some(b)) => Ok(if self.ws.active == 0 { [a, b] } else { [b, a] }),
             _ => Err("Select two files, or put the cursor on a file in each panel".into()),
         }
     }
@@ -111,7 +111,7 @@ impl App {
         self.next_listing += 1;
         let seq = self.next_listing;
         let cancel = Arc::new(AtomicBool::new(false));
-        self.screen = Some(Screen::FileDiff(Box::new(FileDiff {
+        self.ws.screen = Some(Screen::FileDiff(Box::new(FileDiff {
             paths: paths.clone(),
             seq,
             content: Content::Loading,
@@ -140,7 +140,7 @@ impl App {
     }
 
     pub(super) fn close_file_diff(&mut self) {
-        if let Some(d) = self.screen.take_file_diff() {
+        if let Some(d) = self.ws.screen.take_file_diff() {
             d.stop();
         }
     }
@@ -148,7 +148,7 @@ impl App {
     pub(super) fn file_diff_update(&mut self, msg: DiffMsg) -> Task<Message> {
         match msg {
             DiffMsg::Done(seq, result) => {
-                let Some(d) = self.screen.file_diff_mut().filter(|d| d.seq == seq) else { return Task::none() };
+                let Some(d) = self.ws.screen.file_diff_mut().filter(|d| d.seq == seq) else { return Task::none() };
                 d.content = match result {
                     Ok(o) => Content::Loaded(o),
                     Err(e) => Content::Failed(e),
@@ -158,7 +158,7 @@ impl App {
             }
             DiffMsg::Wheel(lines) => self.diff_scroll((-lines * 3.0).round() as isize),
             DiffMsg::ScrollTo(row) => {
-                let top = self.screen.file_diff().map_or(0, |d| d.top);
+                let top = self.ws.screen.file_diff().map_or(0, |d| d.top);
                 self.diff_scroll(row as isize - top as isize);
             }
         }
@@ -167,11 +167,11 @@ impl App {
 
     /// The size of the window the comparison shows in.
     fn diff_window(&self, d: &FileDiff) -> Size {
-        self.tool_window_size(d.window).unwrap_or(Size::new(self.window_width, self.window_height))
+        self.tool_window_size(d.window).unwrap_or(Size::new(self.ws.window_width, self.ws.window_height))
     }
 
     fn diff_rows(&self) -> usize {
-        let size = self.screen.file_diff().map_or(Size::new(self.window_width, self.window_height), |d| self.diff_window(d));
+        let size = self.ws.screen.file_diff().map_or(Size::new(self.ws.window_width, self.ws.window_height), |d| self.diff_window(d));
         ((size.height - CHROME_H) / LINE_H).floor().max(1.0) as usize
     }
 
@@ -186,18 +186,18 @@ impl App {
         if self.tool_window.is_some() {
             return Task::none();
         }
-        let load = match self.screen {
+        let load = match self.ws.screen {
             Some(Screen::FileDiff(_)) => Task::none(),
             None => self.open_file_diff(),
             Some(_) => return Task::none(),
         };
-        let Some(d) = self.screen.take_file_diff() else { return load };
+        let Some(d) = self.ws.screen.take_file_diff() else { return load };
         self.open_tool_window(Screen::FileDiff(Box::new(d)), load)
     }
 
     fn diff_scroll(&mut self, delta: isize) {
         let page = self.diff_rows();
-        let Some(d) = self.screen.file_diff_mut() else { return };
+        let Some(d) = self.ws.screen.file_diff_mut() else { return };
         let total = d.outcome().map_or(0, |o| o.rows());
         d.top = d.top.saturating_add_signed(delta).min(total.saturating_sub(page));
         d.block = None;
@@ -206,7 +206,7 @@ impl App {
     /// Moves to the next (or previous) block of differing rows.
     fn diff_jump(&mut self, forward: bool) {
         let page = self.diff_rows();
-        let Some(d) = self.screen.file_diff_mut() else { return };
+        let Some(d) = self.ws.screen.file_diff_mut() else { return };
         let Content::Loaded(o) = &d.content else { return };
         let o = o.clone();
         let blocks = o.blocks();
@@ -256,19 +256,19 @@ impl App {
             (Some(Named::Home), _) => self.diff_scroll(isize::MIN / 2),
             (Some(Named::End), _) => self.diff_scroll(isize::MAX / 2),
             (Some(Named::ArrowRight), _) => {
-                if let Some(d) = self.screen.file_diff_mut() {
+                if let Some(d) = self.ws.screen.file_diff_mut() {
                     d.left = (d.left + H_STEP).min(20_000);
                 }
             }
             (Some(Named::ArrowLeft), _) => {
-                if let Some(d) = self.screen.file_diff_mut() {
+                if let Some(d) = self.ws.screen.file_diff_mut() {
                     d.left = d.left.saturating_sub(H_STEP);
                 }
             }
             (Some(Named::Space), _) => self.diff_jump(!shift),
             (_, Some("n")) => self.diff_jump(true),
             (Some(Named::Backspace), _) | (_, Some("p")) => self.diff_jump(false),
-            (_, Some("d")) if self.screen.file_diff().is_some_and(|d| d.window.is_none()) => return self.detach_diff(),
+            (_, Some("d")) if self.ws.screen.file_diff().is_some_and(|d| d.window.is_none()) => return self.detach_diff(),
             _ => {}
         }
         Task::none()

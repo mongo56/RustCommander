@@ -26,7 +26,7 @@ impl App {
             id,
             title,
             done_verb,
-            source_side: (!overwrite).then_some(self.active),
+            source_side: (!overwrite).then_some(self.ws.active),
             handle,
             progress: Progress::default(),
             conflict: None,
@@ -68,9 +68,9 @@ impl App {
                 if job.elevated {
                     status.0.insert_str(0, "As administrator (can't be undone): ");
                 }
-                self.status = Some(status);
+                self.ws.status = Some(status);
                 let task = self.archive_edit_job_done(id, &outcome);
-                let du = self.du_job_done(id, self.status.clone());
+                let du = self.du_job_done(id, self.ws.status.clone());
                 let next = self.sync_job_done(id, &outcome);
                 self.after_change();
                 let elevate = match &job.retry {
@@ -142,7 +142,7 @@ impl App {
     /// panel's folder).
     pub(in crate::app) fn open_unpack(&mut self) -> Task<Message> {
         let archives: Vec<PathBuf> = self
-            .panel(self.active)
+            .panel(self.ws.active)
             .targets()
             .into_iter()
             .filter(|e| e.kind == EntryKind::File && vfs::is_archive_name(&e.name))
@@ -156,7 +156,7 @@ impl App {
             self.info("Can't unpack on a server: copy the archive to a local folder first");
             return Task::none();
         }
-        let target = self.panel(1 - self.active).path.clone();
+        let target = self.panel(1 - self.ws.active).path.clone();
         if vfs::in_archive(&target) {
             self.info("Can't unpack into an archive or onto a server");
             return Task::none();
@@ -165,7 +165,7 @@ impl App {
         if !input.ends_with(MAIN_SEPARATOR) {
             input.push(MAIN_SEPARATOR);
         }
-        let base = self.panel(self.active).path.clone();
+        let base = self.panel(self.ws.active).path.clone();
         self.open_dialog(Dialog::Unpack { archives, base, input })
     }
 }

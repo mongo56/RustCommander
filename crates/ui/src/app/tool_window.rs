@@ -2,7 +2,7 @@
 //! one). Each window holds its tool as a `Screen` (`App::tool_windows`, by
 //! window id), so several can be open at once, next to the panels.
 //!
-//! The tools' code works on `App::screen`. To handle an event of a tool
+//! The tools' code works on `Workspace::screen`. To handle an event of a tool
 //! window, `in_tool_window` swaps that window's tool (and its pointer
 //! position and note timer) into `screen`, runs the usual handler, and swaps
 //! it back; the tool's own messages its tasks send later (`routed`) come back
@@ -17,16 +17,16 @@ use iced::{Element, Length};
 
 /// A tool's window of its own.
 pub(in crate::app) struct ToolWindow {
-    /// The tool (`None` only while it is swapped into `App::screen`, or
+    /// The tool (`None` only while it is swapped into `Workspace::screen`, or
     /// once it closed).
     pub(in crate::app) screen: Option<Screen>,
     /// Its kind, for the window's saved place (`App::tool_places`).
     kind: &'static str,
     pub(in crate::app) size: Size,
-    /// The pointer over it (`App::mouse` while swapped in).
+    /// The pointer over it (`Workspace::mouse` while swapped in).
     mouse: Point,
     focused: bool,
-    /// The tool's note timer (`App::note_gen` while swapped in).
+    /// The tool's note timer (`Workspace::note_gen` while swapped in).
     note_gen: u32,
 }
 
@@ -66,7 +66,7 @@ impl App {
     /// Some viewer, over the panels or in a window of its own, matches `f`
     /// (for the subscriptions that feed viewers mouse events).
     pub(in crate::app) fn any_viewer(&self, f: impl Fn(&viewer::Viewer) -> bool) -> bool {
-        self.screen.viewer().is_some_and(&f) || self.tool_windows.values().any(|w| w.screen.viewer().is_some_and(&f))
+        self.ws.screen.viewer().is_some_and(&f) || self.tool_windows.values().any(|w| w.screen.viewer().is_some_and(&f))
     }
 
     /// `DetachViewer`: the open viewer into a window of its own (the panels
@@ -75,12 +75,12 @@ impl App {
         if self.tool_window.is_some() {
             return Task::none();
         }
-        let load = match self.screen {
+        let load = match self.ws.screen {
             Some(Screen::Viewer(_)) => Task::none(),
             None => self.open_viewer(),
             Some(_) => return Task::none(),
         };
-        let Some(v) = self.screen.take_viewer() else { return load };
+        let Some(v) = self.ws.screen.take_viewer() else { return load };
         self.open_tool_window(Screen::Viewer(Box::new(v)), load)
     }
 
@@ -95,7 +95,7 @@ impl App {
         let kind = kind(&screen);
         // Where the last one of its kind was, unless one is open there now.
         let place = self.tool_places.get(kind).copied().filter(|_| !self.tool_windows.values().any(|w| w.kind == kind));
-        let size = first_size(Size::new(self.window_width, self.window_height));
+        let size = first_size(Size::new(self.ws.window_width, self.ws.window_height));
         let (id, open) = window::open(window::Settings {
             size,
             min_size: Some(MIN_SIZE),
@@ -131,7 +131,7 @@ impl App {
         Task::batch([routed(id, task), shown.chain(routed(id, restore))])
     }
 
-    /// Runs `f` with tool window `id`'s tool as `self.screen` (see the
+    /// Runs `f` with tool window `id`'s tool as `self.ws.screen` (see the
     /// module doc); closes the window when its tool closed.
     fn in_tool_window(&mut self, id: window::Id, f: impl FnOnce(&mut App) -> Task<Message>) -> Task<Message> {
         if self.tool_window == Some(id) {
@@ -141,9 +141,9 @@ impl App {
             return Task::none();
         }
         let Some(w) = self.tool_windows.get_mut(&id) else { return Task::none() };
-        std::mem::swap(&mut self.screen, &mut w.screen);
-        std::mem::swap(&mut self.mouse, &mut w.mouse);
-        std::mem::swap(&mut self.note_gen, &mut w.note_gen);
+        std::mem::swap(&mut self.ws.screen, &mut w.screen);
+        std::mem::swap(&mut self.ws.mouse, &mut w.mouse);
+        std::mem::swap(&mut self.ws.note_gen, &mut w.note_gen);
         self.tool_window = Some(id);
         let mark = self.note_mark();
         let task = f(self);
@@ -151,9 +151,9 @@ impl App {
         self.tool_window = None;
         // (Tool windows are only removed outside of this swap.)
         let w = self.tool_windows.get_mut(&id).expect("tool window kept while swapped in");
-        std::mem::swap(&mut self.screen, &mut w.screen);
-        std::mem::swap(&mut self.mouse, &mut w.mouse);
-        std::mem::swap(&mut self.note_gen, &mut w.note_gen);
+        std::mem::swap(&mut self.ws.screen, &mut w.screen);
+        std::mem::swap(&mut self.ws.mouse, &mut w.mouse);
+        std::mem::swap(&mut self.ws.note_gen, &mut w.note_gen);
         let task = routed(id, task);
         if w.screen.is_none() {
             return Task::batch([task, self.close_tool_window(id)]);
@@ -170,7 +170,7 @@ impl App {
             Some(Screen::FileDiff(d)) => d.stop(),
             _ => {}
         }
-        self.read_tool_place(id, w.kind).chain(window::close(id)).chain(window::gain_focus(self.main_window))
+        self.read_tool_place(id, w.kind).chain(window::close(id)).chain(window::gain_focus(self.ws.id))
     }
 
     /// Reads where tool window `id` is, for the session.

@@ -458,7 +458,7 @@ impl App {
             ViewerMsg::Search(text) => self.viewer_search_input(text),
             ViewerMsg::Find => return self.viewer_submit(),
             ViewerMsg::ToggleCase => {
-                if let Some(v) = self.screen.viewer_mut() {
+                if let Some(v) = self.ws.screen.viewer_mut() {
                     v.note = Some((toggle_case(v), Tone::Info));
                     // The click took the focus from the find box: give it back.
                     let focus = operation::focus(v.widget_id(SEARCH_INPUT));
@@ -469,20 +469,20 @@ impl App {
             ViewerMsg::Link(target) => return self.viewer_link(&target),
             ViewerMsg::MdEnter(leaf) => self.viewer_md_enter(leaf),
             ViewerMsg::MdTextPress(pos, gutter) => {
-                if let Some(v) = self.screen.viewer_mut() {
+                if let Some(v) = self.ws.screen.viewer_mut() {
                     v.mds.pressed_at = Some((pos, gutter));
                 }
             }
             ViewerMsg::MdTextDrag(pos) => self.viewer_md_drag(pos),
             ViewerMsg::MdAutoScroll(n) => return self.viewer_md_edge_tick(n),
             ViewerMsg::MdExit(leaf) => {
-                if let Some(v) = self.screen.viewer_mut().filter(|v| v.mds.hover == Some(leaf)) {
+                if let Some(v) = self.ws.screen.viewer_mut().filter(|v| v.mds.hover == Some(leaf)) {
                     v.mds.hover = None;
                 }
             }
             ViewerMsg::MdCopyBlock(a, b) => return self.viewer_md_copy_block(a, b),
             ViewerMsg::MdCopiedOff(n) => {
-                if let Some(v) = self.screen.viewer_mut().filter(|v| v.mds.copy_gen == n) {
+                if let Some(v) = self.ws.screen.viewer_mut().filter(|v| v.mds.copy_gen == n) {
                     v.mds.copied = None;
                 }
             }
@@ -498,7 +498,7 @@ impl App {
 
     /// Opens the viewer on the cursor file of the active panel.
     pub(super) fn open_viewer(&mut self) -> Task<Message> {
-        let side = self.active;
+        let side = self.ws.active;
         let panel = self.panel(side);
         let Some(current) = panel.current().filter(|e| e.kind == EntryKind::File) else {
             return Task::none();
@@ -507,7 +507,7 @@ impl App {
             panel.entries.iter().filter(|e| e.kind == EntryKind::File).map(|e| e.path.clone()).collect();
         let index = files.iter().position(|p| *p == current.path).unwrap_or(0);
         self.leave_edits();
-        self.screen = Some(Screen::Viewer(Box::new(Viewer {
+        self.ws.screen = Some(Screen::Viewer(Box::new(Viewer {
             files,
             index,
             side,
@@ -542,7 +542,7 @@ impl App {
     fn viewer_show(&mut self, index: usize) -> Task<Message> {
         self.next_listing += 1;
         let seq = self.next_listing;
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         v.cancel_search();
         v.index = index;
         v.seq = seq;
@@ -563,7 +563,7 @@ impl App {
     }
 
     fn viewer_loaded(&mut self, seq: u64, result: Result<Loaded, String>, md: Rendered) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut().filter(|v| v.seq == seq) else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut().filter(|v| v.seq == seq) else { return Task::none() };
         match result {
             Ok(loaded) => {
                 if let Loaded::Doc(doc) = &loaded {
@@ -593,7 +593,7 @@ impl App {
 
     /// Key 5: the rendered view of a Markdown file.
     fn viewer_markdown(&mut self) {
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         if v.md.is_some() {
             v.rendered = true;
             v.sel = None;
@@ -614,7 +614,7 @@ impl App {
         mods: keyboard::Modifiers,
     ) -> Option<Task<Message>> {
         let page = (self.viewer_body_size().height - MD_STEP).max(MD_STEP);
-        let v = self.screen.viewer_mut()?;
+        let v = self.ws.screen.viewer_mut()?;
         let ctrl = mods.control();
         let typed = ch.filter(|_| !ctrl && !mods.alt());
         let by = |dy: f32| operation::scroll_by(v.widget_id(MARKDOWN_SCROLL), AbsoluteOffset { x: 0.0, y: dy });
@@ -654,7 +654,7 @@ impl App {
 
     /// The pointer entered block `leaf` of rendered Markdown (its copy button shows).
     fn viewer_md_enter(&mut self, leaf: usize) {
-        if let Some(v) = self.screen.viewer_mut() {
+        if let Some(v) = self.ws.screen.viewer_mut() {
             v.mds.hover = Some(leaf);
         }
     }
@@ -663,7 +663,7 @@ impl App {
     /// `pos`: leaving the pressed place makes it a drag, which selects from
     /// the press to there (by the press's unit: characters, words or blocks).
     fn viewer_md_drag(&mut self, pos: markdown::Pos) {
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         let Some(md) = v.md.as_ref() else { return };
         let m = &mut v.mds;
         let Some(press) = m.press.as_mut() else { return };
@@ -679,7 +679,7 @@ impl App {
 
     /// The next tick of scrolling at an edge during a selection drag.
     fn viewer_md_edge_tick(&mut self, n: u64) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         let id = v.widget_id(MARKDOWN_SCROLL);
         let m = &mut v.mds;
         if m.edge_tick != Some(n) {
@@ -696,7 +696,7 @@ impl App {
     /// F3 / Shift+F3 (and Enter in the find box) in rendered Markdown:
     /// marks all matches and moves to the next / previous one, wrapping.
     fn viewer_md_find(&mut self, forward: bool) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         if v.mds.found != Some((v.query.clone(), v.case)) {
             md_search(v);
         }
@@ -719,13 +719,13 @@ impl App {
     /// Scrolls the current match of rendered Markdown into view (after the
     /// view has drawn it: `locate` finds its block, `MdLocated` scrolls).
     fn viewer_md_locate(&self) -> Task<Message> {
-        let Some(v) = self.screen.viewer().filter(|v| v.mds.hit.is_some()) else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer().filter(|v| v.mds.hit.is_some()) else { return Task::none() };
         let seq = v.seq;
         markdown::locate(v.widget_id(MARKDOWN_SCROLL)).map(move |at| Message::Viewer(ViewerMsg::MdLocated(seq, at)))
     }
 
     fn viewer_md_located(&mut self, seq: u64, at: Option<markdown::Located>) -> Task<Message> {
-        let Some(v) = self.screen.viewer().filter(|v| v.seq == seq && v.rendered) else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer().filter(|v| v.seq == seq && v.rendered) else { return Task::none() };
         let (Some(at), Some(md), Some(hit)) = (at, &v.md, v.mds.hit.and_then(|k| v.mds.hits.get(k))) else {
             return Task::none();
         };
@@ -747,7 +747,7 @@ impl App {
     /// Ctrl+T, or the sidebar's button: collapses / expands the contents
     /// sidebar (remembered in the session).
     fn viewer_toc_toggle(&mut self) {
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         if !v.md.as_ref().is_some_and(|md| md.has_toc()) {
             v.note = Some(("No contents: the file has fewer than two headings".into(), Tone::Info));
             return;
@@ -759,7 +759,7 @@ impl App {
     /// offset, and measures the headings again for a new layout.
     fn viewer_md_scrolled(&mut self, viewport: scrollable::Viewport) -> Task<Message> {
         let open = self.md_toc;
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         v.mds.offset = viewport.absolute_offset().y;
         let size = viewport.content_bounds().size();
         let m = &v.mds;
@@ -778,7 +778,7 @@ impl App {
     /// Measures where the sidebar's headings are (after the view has drawn
     /// them), then scrolls to entry `jump` if given.
     fn viewer_md_measure(&self, jump: Option<usize>) -> Task<Message> {
-        let Some(v) = self.screen.viewer() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer() else { return Task::none() };
         let Some(md) = v.md.as_ref().filter(|md| v.rendered && md.has_toc()) else { return Task::none() };
         let seq = v.seq;
         let leaves: Vec<usize> = md.toc.iter().map(|e| e.leaf).collect();
@@ -789,7 +789,7 @@ impl App {
     /// A link to the heading `#fragment` (`%xx` decoded) of the rendered
     /// Markdown shown: scrolls to it, or says it isn't there.
     fn viewer_md_anchor(&mut self, fragment: &str) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         let Some(md) = v.md.as_ref().filter(|_| v.rendered) else { return Task::none() };
         match md.anchor_leaf(fragment) {
             Some(leaf) => self.viewer_md_goto(leaf),
@@ -803,7 +803,7 @@ impl App {
     /// Scrolls the rendered Markdown to the heading that is leaf `leaf`:
     /// as a click on its sidebar entry if it has one, else to its measured top.
     fn viewer_md_goto(&mut self, leaf: usize) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         let Some(md) = v.md.clone().filter(|_| v.rendered) else { return Task::none() };
         v.mds.goto = Some(leaf);
         if let Some(k) = md.toc.iter().position(|e| e.leaf == leaf).filter(|_| md.has_toc()) {
@@ -815,7 +815,7 @@ impl App {
     }
 
     fn viewer_md_anchor_top(&mut self, seq: u64, leaf: usize, tops: Option<markdown::Tops>) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut().filter(|v| v.seq == seq && v.rendered) else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut().filter(|v| v.seq == seq && v.rendered) else { return Task::none() };
         let Some(y) = tops.as_ref().and_then(|t| markdown::toc_jump(t, 0)) else { return Task::none() };
         if v.mds.goto == Some(leaf) {
             v.mds.goto = None;
@@ -824,7 +824,7 @@ impl App {
     }
 
     fn viewer_md_tops(&mut self, seq: u64, jump: Option<usize>, tops: Option<markdown::Tops>) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut().filter(|v| v.seq == seq && v.rendered) else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut().filter(|v| v.seq == seq && v.rendered) else { return Task::none() };
         v.mds.measuring = None;
         let Some(tops) = tops else { return Task::none() };
         let target = jump.and_then(|k| Some((k, markdown::toc_jump(&tops, k)?)));
@@ -846,7 +846,7 @@ impl App {
 
     /// Ctrl+C / Ctrl+Insert in rendered Markdown: the selected text as plain text.
     fn viewer_md_copy(&mut self) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         let Some(md) = v.md.clone() else { return Task::none() };
         let text = v.mds.sel.map(|(a, b)| markdown::copy_range(&md.leaves, a, b)).unwrap_or_default();
         if text.is_empty() {
@@ -860,7 +860,7 @@ impl App {
 
     /// The copy button of a code block or quote: copies the block's text.
     fn viewer_md_copy_block(&mut self, a: usize, b: usize) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         let Some(md) = v.md.clone() else { return Task::none() };
         let Some(leaves) = md.leaves.get(a..b.min(md.leaves.len())).filter(|l| !l.is_empty()) else {
             return Task::none();
@@ -879,7 +879,7 @@ impl App {
     /// A clicked Markdown link: web links open in the browser, relative
     /// links to other Markdown files open in the viewer.
     fn viewer_link(&mut self, target: &str) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         let lower = target.to_ascii_lowercase();
         if lower.starts_with("http://") || lower.starts_with("https://") {
             v.note = Some(match rc_platform::open_default(Path::new(target)) {
@@ -924,14 +924,14 @@ impl App {
         };
         let task = self.viewer_show(index);
         // Jumped to once the file is loaded (`viewer_loaded`).
-        if let Some(v) = self.screen.viewer_mut() {
+        if let Some(v) = self.ws.screen.viewer_mut() {
             v.mds.anchor = fragment;
         }
         task
     }
 
     pub(super) fn close_viewer(&mut self) {
-        let Some(mut v) = self.screen.take_viewer() else { return };
+        let Some(mut v) = self.ws.screen.take_viewer() else { return };
         v.cancel_search();
         // A viewer in a window of its own leaves the panels alone.
         if v.window.is_some() {
@@ -951,18 +951,18 @@ impl App {
     /// The size of the window viewer `v` shows in: the main window, or its
     /// own (`tool_window.rs`).
     fn viewer_window(&self, v: &Viewer) -> Size {
-        self.tool_window_size(v.window).unwrap_or(Size::new(self.window_width, self.window_height))
+        self.tool_window_size(v.window).unwrap_or(Size::new(self.ws.window_width, self.ws.window_height))
     }
 
     /// Text rows that fit in the viewer.
     fn viewer_rows(&self) -> usize {
-        let Some(v) = self.screen.viewer() else { return 1 };
+        let Some(v) = self.ws.screen.viewer() else { return 1 };
         let search = if v.search.is_some() { SEARCH_H } else { 0.0 };
         ((self.viewer_window(v).height - VIEWER_CHROME_H - search) / LINE_H).floor().max(1.0) as usize
     }
 
     fn viewer_cols(&self) -> usize {
-        self.screen.viewer().map_or(10, |v| self.cols_of(v))
+        self.ws.screen.viewer().map_or(10, |v| self.cols_of(v))
     }
 
     /// Text columns that fit in viewer `v`.
@@ -972,7 +972,7 @@ impl App {
 
     fn viewer_scroll(&mut self, delta: isize) {
         let rows = self.viewer_rows();
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         let total = v.doc().map_or(0, |d| d.rows(v.mode));
         let max = total.saturating_sub(if v.wrap { 1 } else { rows });
         v.top = v.top.saturating_add_signed(delta).min(max);
@@ -983,7 +983,7 @@ impl App {
     /// edge, centring it on the top row.
     fn viewer_slide(&mut self) {
         let rows = self.viewer_rows();
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         let Some(doc) = v.doc_arc() else { return };
         let margin = rows * 2;
         let near_start = v.top < margin && doc.has_before();
@@ -996,7 +996,7 @@ impl App {
 
     /// Home / End: the first or last rows of the file.
     fn viewer_home_end(&mut self, end: bool) {
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         let Some(doc) = v.doc_arc() else { return };
         v.left = 0;
         if end {
@@ -1015,7 +1015,7 @@ impl App {
 
     /// Furthest `left` that still shows the end of the longest visible line.
     fn viewer_max_left(&self) -> usize {
-        let Some(v) = self.screen.viewer() else { return 0 };
+        let Some(v) = self.ws.screen.viewer() else { return 0 };
         let Some(doc) = v.doc() else { return 0 };
         if v.mode != Mode::Text || v.wrap {
             return 0;
@@ -1067,7 +1067,7 @@ impl App {
     /// `None` when the key is not one of them, or no image is shown (or
     /// loading).
     fn viewer_image_key(&mut self, named: Option<Named>, typed: Option<&str>) -> Option<Task<Message>> {
-        let v = self.screen.viewer()?;
+        let v = self.ws.screen.viewer()?;
         let loading_image = matches!(v.content, Content::Loading) && is_image_name(v.path());
         if !v.is_image() && !loading_image {
             return None;
@@ -1089,7 +1089,7 @@ impl App {
     /// images; one that doesn't decode opens as text). N/P step through
     /// all files instead.
     fn viewer_step_image(&mut self, step: Step) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         let (i, n) = (v.index, v.files.len());
         let mut range: Box<dyn Iterator<Item = usize>> = match step {
             Step::Prev => Box::new((0..i).rev()),
@@ -1112,17 +1112,17 @@ impl App {
     fn viewer_panned(&mut self, offset: AbsoluteOffset) {
         // Ctrl+wheel zooms; the image scrollable also scrolls on that wheel
         // event, which `viewer_set_zoom` overrides with its own offset.
-        if self.modifiers.control() {
+        if self.ws.modifiers.control() {
             return;
         }
-        if let Some(v) = self.screen.viewer_mut() {
+        if let Some(v) = self.ws.screen.viewer_mut() {
             v.offset = offset;
         }
     }
 
     fn viewer_pointer(&mut self, at: Option<Point>) -> Task<Message> {
         let height = self.viewer_body_size().height;
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         v.pointer = at;
         // Rendered Markdown: a selection drag near the top or bottom edge
         // scrolls the view (faster nearer the edge) while it stays there.
@@ -1147,7 +1147,7 @@ impl App {
 
     /// A zoomed image larger than the view on some axis, so dragging pans it.
     fn viewer_can_pan(&self) -> bool {
-        self.screen.viewer().is_some_and(|v| self.can_pan(v))
+        self.ws.screen.viewer().is_some_and(|v| self.can_pan(v))
     }
 
     fn can_pan(&self, v: &Viewer) -> bool {
@@ -1156,12 +1156,12 @@ impl App {
         w as f32 * zoom > view.width || h as f32 * zoom > view.height
     }
 
-    /// A window-wide pointer move (`self.mouse`): pans a dragged image; over
+    /// A window-wide pointer move (`self.ws.mouse`): pans a dragged image; over
     /// the body it fixes the body's origin; outside it, it carries a
     /// selection drag on.
     pub(super) fn viewer_mouse_moved(&mut self) -> Task<Message> {
-        let mouse = self.mouse;
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let mouse = self.ws.mouse;
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         if let Some(last) = v.pan {
             v.pan = Some(mouse);
             // The scrollable clamps, and reports the offset it ends up at
@@ -1184,12 +1184,12 @@ impl App {
     /// selection there, or with Shift extends the current one; on a zoomed
     /// image, starts panning it.
     fn viewer_press(&mut self) {
-        let shift = self.modifiers.shift();
+        let shift = self.ws.modifiers.shift();
         let can_pan = self.viewer_can_pan();
         let view = self.viewer_body_size();
-        let mouse = self.mouse;
-        let toc = self.screen.viewer().map_or(0.0, |v| self.viewer_toc_width(v));
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let mouse = self.ws.mouse;
+        let toc = self.ws.screen.viewer().map_or(0.0, |v| self.viewer_toc_width(v));
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         if v.rendered && v.md.is_some() {
             // Not over the body, on the contents sidebar or on the scrollbar.
             let pressed_at = v.mds.pressed_at.take();
@@ -1244,7 +1244,7 @@ impl App {
         let Some(p) = v.pointer.filter(|p| p.x < view.width - TEXT_PAD) else { return };
         let keep = v.sel.filter(|_| shift);
         let Some((part, at)) = self.viewer_pos_at(p, keep.map(|s| s.part)) else { return };
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         v.sel = Some(match keep {
             Some(s) => Selection { head: at, ..s },
             None => Selection::new(part, at),
@@ -1255,7 +1255,7 @@ impl App {
 
     /// Left button released anywhere: the drag ends; a plain click leaves no selection.
     pub(super) fn viewer_release(&mut self) {
-        if let Some(v) = self.screen.viewer_mut() {
+        if let Some(v) = self.ws.screen.viewer_mut() {
             v.mds.skip_press = false;
             // A plain click in rendered Markdown clears the selection (a
             // link under it opens through its own message).
@@ -1275,7 +1275,7 @@ impl App {
     /// body it first scrolls a row that way.
     fn viewer_drag_to(&mut self, p: Point) {
         let height = self.viewer_body_size().height;
-        let Some(part) = self.screen.viewer().filter(|v| v.selecting).and_then(|v| v.sel).map(|s| s.part) else {
+        let Some(part) = self.ws.screen.viewer().filter(|v| v.selecting).and_then(|v| v.sel).map(|s| s.part) else {
             return;
         };
         if p.y < 0.0 {
@@ -1285,7 +1285,7 @@ impl App {
         }
         let p = Point::new(p.x, p.y.clamp(0.0, (height - 1.0).max(0.0)));
         let Some((_, at)) = self.viewer_pos_at(p, Some(part)) else { return };
-        if let Some(s) = self.screen.viewer_mut().and_then(|v| v.sel.as_mut()) {
+        if let Some(s) = self.ws.screen.viewer_mut().and_then(|v| v.sel.as_mut()) {
             s.head = at;
         }
     }
@@ -1293,7 +1293,7 @@ impl App {
     /// File offset at body position `p` (and the part of a hex row it is
     /// in, unless `part` fixes it): the character boundary nearest to it.
     fn viewer_pos_at(&self, p: Point, part: Option<Part>) -> Option<(Part, u64)> {
-        let v = self.screen.viewer()?;
+        let v = self.ws.screen.viewer()?;
         let doc = v.doc()?;
         let x = (p.x - TEXT_PAD) / char_w();
         let r = (p.y / LINE_H).floor().max(0.0) as usize;
@@ -1324,7 +1324,7 @@ impl App {
 
     /// Ctrl+A: the whole file (copying takes at most `COPY_LIMIT` of it).
     fn viewer_select_all(&mut self) {
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         let Some(size) = v.doc().map(|d| d.size) else { return };
         let part = if v.mode == Mode::Text { Part::Text } else { Part::Hex };
         v.sel = Some(Selection { part, anchor: 0, head: size });
@@ -1337,7 +1337,7 @@ impl App {
     /// Ctrl+C / Ctrl+Insert: the selection to the clipboard, at most
     /// `COPY_LIMIT` bytes of it (read from the file when outside the window).
     fn viewer_copy(&mut self) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         let Some(doc) = v.doc_arc() else { return Task::none() };
         let Some(sel) = v.sel.filter(|s| !s.is_empty()) else {
             v.note = Some(("Nothing selected: drag with the mouse or press Ctrl+A".into(), Tone::Info));
@@ -1376,10 +1376,10 @@ impl App {
 
     /// Ctrl+wheel over an image: one zoom step per notch, around the pointer.
     fn viewer_zoom_wheel(&mut self, notches: f32) -> Task<Message> {
-        if !self.modifiers.control() || notches == 0.0 {
+        if !self.ws.modifiers.control() || notches == 0.0 {
             return Task::none();
         }
-        let anchor = self.screen.viewer().and_then(|v| v.pointer);
+        let anchor = self.ws.screen.viewer().and_then(|v| v.pointer);
         self.viewer_zoom_at(anchor, |z| Some(z * ZOOM_STEP.powf(notches)))
     }
 
@@ -1393,11 +1393,11 @@ impl App {
     /// coordinates; `None` = the view centre) stays where it is.
     /// No-op unless an image is shown.
     fn viewer_zoom_at(&mut self, anchor: Option<Point>, zoom: impl FnOnce(f32) -> Option<f32>) -> Task<Message> {
-        let Some(v) = self.screen.viewer() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer() else { return Task::none() };
         let Some((w, h)) = v.image_size() else { return Task::none() };
         let fit = self.viewer_fit_scale(v, (w, h));
         let view = self.body_size(v);
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         let old = v.zoom.unwrap_or(fit);
         // In fit mode nothing is scrolled.
         let offset = if v.zoom.is_some() { v.offset } else { AbsoluteOffset { x: 0.0, y: 0.0 } };
@@ -1413,7 +1413,7 @@ impl App {
 
     /// Size of the area between the header and the footer / find box.
     fn viewer_body_size(&self) -> Size {
-        self.screen.viewer().map_or(Size::new(1.0, 1.0), |v| self.body_size(v))
+        self.ws.screen.viewer().map_or(Size::new(1.0, 1.0), |v| self.body_size(v))
     }
 
     fn body_size(&self, v: &Viewer) -> Size {
@@ -1425,7 +1425,7 @@ impl App {
     /// Scrollbar: `at` is a row of a whole file, else a byte of the file;
     /// infinite = the end.
     fn viewer_seek(&mut self, at: f32) {
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         let Some(doc) = v.doc_arc() else { return };
         if at.is_infinite() {
             // Like End, keeping the horizontal scroll.
@@ -1451,7 +1451,7 @@ impl App {
 
     fn viewer_wheel(&mut self, lines: f32) {
         // The rendered view scrolls itself.
-        if self.screen.viewer().is_some_and(|v| v.rendered) {
+        if self.ws.screen.viewer().is_some_and(|v| v.rendered) {
             return;
         }
         self.viewer_scroll((-lines * 3.0).round() as isize);
@@ -1470,12 +1470,12 @@ impl App {
             keyboard::Key::Character(c) => Some(c.to_lowercase()),
             _ => None,
         };
-        if self.screen.viewer().is_some_and(|v| v.rendered && v.search.is_none()) {
+        if self.ws.screen.viewer().is_some_and(|v| v.rendered && v.search.is_none()) {
             if let Some(task) = self.viewer_markdown_key(named, ch.as_deref(), mods) {
                 return task;
             }
         }
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
 
         if v.search.is_some() {
             match named {
@@ -1502,7 +1502,7 @@ impl App {
             return task;
         }
         let max_left = self.viewer_max_left();
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         match (named, typed.as_deref()) {
             // Esc drops a selection before it closes.
             (Some(Named::Escape), _) if v.sel.is_some() => v.sel = None,
@@ -1553,7 +1553,7 @@ impl App {
     }
 
     fn viewer_mode(&mut self, mode: Mode) {
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         let Some(doc) = v.doc() else { return };
         if v.mode == mode {
             return;
@@ -1570,14 +1570,14 @@ impl App {
     }
 
     fn viewer_search_input(&mut self, text: String) {
-        if let Some(v) = self.screen.viewer_mut() {
+        if let Some(v) = self.ws.screen.viewer_mut() {
             v.search = Some(text);
         }
     }
 
     /// Enter in the search box: remember the query, close the box, find.
     fn viewer_submit(&mut self) -> Task<Message> {
-        if let Some(v) = self.screen.viewer_mut() {
+        if let Some(v) = self.ws.screen.viewer_mut() {
             if let Some(q) = v.search.take() {
                 if q != v.query {
                     v.hit = None;
@@ -1592,7 +1592,7 @@ impl App {
     /// around the file once.
     fn viewer_find(&mut self, forward: bool) -> Task<Message> {
         let (rows, cols) = (self.viewer_rows(), self.viewer_cols());
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         if v.query.is_empty() {
             v.search = Some(String::new());
             return operation::focus(v.widget_id(SEARCH_INPUT));
@@ -1628,7 +1628,7 @@ impl App {
 
     /// Searches a large file on a worker thread, window by window.
     fn viewer_find_in_file(&mut self, doc: Arc<Document>, forward: bool) -> Task<Message> {
-        let Some(v) = self.screen.viewer_mut() else { return Task::none() };
+        let Some(v) = self.ws.screen.viewer_mut() else { return Task::none() };
         let from = match v.hit.filter(|h| h.mode == v.mode) {
             Some(h) => match h.mode {
                 Mode::Text => doc.byte_of(if forward { h.start + 1 } else { h.start }),
@@ -1665,7 +1665,7 @@ impl App {
     /// Result of a large-file search; `search` tells it from older ones.
     fn viewer_found(&mut self, seq: u64, result: Result<Option<Found>, String>, search: &Arc<AtomicBool>) {
         let dims = (self.viewer_rows(), self.viewer_cols());
-        let Some(v) = self.screen.viewer_mut().filter(|v| v.seq == seq) else { return };
+        let Some(v) = self.ws.screen.viewer_mut().filter(|v| v.seq == seq) else { return };
         if !Arc::ptr_eq(&v.cancel, search) || search.load(Ordering::Relaxed) {
             return;
         }
@@ -1683,7 +1683,7 @@ impl App {
 
     /// Scrolls `hit` (in the current document) into view and marks it.
     fn viewer_show_hit(&mut self, hit: Hit, wrapped: bool, (rows, cols): (usize, usize)) {
-        let Some(v) = self.screen.viewer_mut() else { return };
+        let Some(v) = self.ws.screen.viewer_mut() else { return };
         let Some(doc) = v.doc_arc() else { return };
         let row = match v.mode {
             Mode::Text => doc.line_of(hit.start),

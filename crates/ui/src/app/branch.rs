@@ -44,8 +44,8 @@ fn count_text(n: usize) -> String {
 impl App {
     /// Ctrl+B: starts the listing, or leaves the branch view.
     pub(super) fn branch_view(&mut self) -> Task<Message> {
-        let side = self.active;
-        if let Some(b) = self.branching.take() {
+        let side = self.ws.active;
+        if let Some(b) = self.ws.branching.take() {
             b.stop();
             self.info("Listing cancelled");
             return Task::none();
@@ -78,7 +78,7 @@ impl App {
         self.next_listing += 1;
         let seq = self.next_listing;
         let cancel = Arc::new(AtomicBool::new(false));
-        self.branching = Some(Branching { side, root: root.clone(), seq, cancel: cancel.clone(), hits: Vec::new() });
+        self.ws.branching = Some(Branching { side, root: root.clone(), seq, cancel: cancel.clone(), hits: Vec::new() });
         self.info("Listing\u{2026} (Esc cancels)");
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
@@ -91,7 +91,7 @@ impl App {
     }
 
     pub(super) fn branch_update(&mut self, seq: u64, msg: BranchMsg) -> Task<Message> {
-        let Some(b) = self.branching.as_mut().filter(|b| b.seq == seq) else { return Task::none() };
+        let Some(b) = self.ws.branching.as_mut().filter(|b| b.seq == seq) else { return Task::none() };
         match msg {
             BranchMsg::Batch(batch) => {
                 b.hits.extend(batch.hits);
@@ -99,7 +99,7 @@ impl App {
                 self.info(text);
             }
             BranchMsg::Done(summary) => {
-                let b = self.branching.take().unwrap();
+                let b = self.ws.branching.take().unwrap();
                 if summary.cancelled {
                     self.info("Listing cancelled");
                     return Task::none();
@@ -111,7 +111,7 @@ impl App {
                     return Task::none();
                 }
                 let rows = self.panel_rows(side);
-                self.nav[side] = None;
+                self.ws.nav[side] = None;
                 let count = b.hits.len();
                 let panel = self.panel_mut(side);
                 panel.show_results(root, BRANCH_LABEL.into(), b.hits);

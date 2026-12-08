@@ -75,7 +75,7 @@ fn focus_task(c: Control) -> Task<Message> {
 
 impl App {
     fn share_dialog(&mut self) -> Option<&mut ShareLogin> {
-        match &mut self.dialog {
+        match &mut self.ws.dialog {
             Some(Dialog::ShareLogin(d)) => Some(d),
             _ => None,
         }
@@ -87,8 +87,8 @@ impl App {
     /// dialog is open, or we just connected this share (no loop).
     pub(super) fn ask_share_login(&mut self, side: usize, target: &Path) -> Option<Task<Message>> {
         let share = rc_platform::share_root(target).or_else(|| vfs::unc_server_only(target).map(login_share))?;
-        let just_connected = self.share_retry.take().is_some_and(|s| s.eq_ignore_ascii_case(&share));
-        if self.dialog.is_some() || just_connected {
+        let just_connected = self.ws.share_retry.take().is_some_and(|s| s.eq_ignore_ascii_case(&share));
+        if self.ws.dialog.is_some() || just_connected {
             return None;
         }
         self.leave_edits();
@@ -102,8 +102,8 @@ impl App {
             focus: Control::User,
             busy: false,
         };
-        self.dialog = Some(Dialog::ShareLogin(Box::new(d)));
-        self.dialog_focus = None;
+        self.ws.dialog = Some(Dialog::ShareLogin(Box::new(d)));
+        self.ws.dialog_focus = None;
         Some(focus_task(Control::User))
     }
 
@@ -131,19 +131,19 @@ impl App {
                 attrib::unfocus_boxes()
             }
             ShareMsg::Cancel => {
-                self.dialog = None;
+                self.ws.dialog = None;
                 Task::none()
             }
             ShareMsg::Ok => self.share_ok(),
             ShareMsg::Done { share, side, target, result } => {
                 // Cancelled meanwhile: nothing more to do.
-                if !matches!(&self.dialog, Some(Dialog::ShareLogin(d)) if d.busy && d.share == share) {
+                if !matches!(&self.ws.dialog, Some(Dialog::ShareLogin(d)) if d.busy && d.share == share) {
                     return Task::none();
                 }
-                let Some(Dialog::ShareLogin(mut d)) = self.dialog.take() else { return Task::none() };
+                let Some(Dialog::ShareLogin(mut d)) = self.ws.dialog.take() else { return Task::none() };
                 match result {
                     Ok(()) => {
-                        self.share_retry = Some(share);
+                        self.ws.share_retry = Some(share);
                         self.start_nav(side, Nav::to(target))
                     }
                     Err(ShareError::CredentialConflict) => {
@@ -155,7 +155,7 @@ impl App {
                         d.busy = false;
                         d.password.clear();
                         d.focus = Control::Password;
-                        self.dialog = Some(Dialog::ShareLogin(d));
+                        self.ws.dialog = Some(Dialog::ShareLogin(d));
                         focus_task(Control::Password)
                     }
                 }
@@ -208,7 +208,7 @@ impl App {
         };
         match named {
             Some(Named::Escape) => {
-                self.dialog = None;
+                self.ws.dialog = None;
                 Task::none()
             }
             Some(Named::Tab) => {

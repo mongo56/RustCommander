@@ -26,13 +26,13 @@ impl App {
     /// Scrolls the hotlist / history / command palette popup so the selected row shows: rows
     /// are evenly tall, so the relative offset of the row's index does.
     pub(super) fn popup_snap(&self) -> Task<Message> {
-        let (selected, rows) = match &self.dialog {
+        let (selected, rows) = match &self.ws.dialog {
             Some(Dialog::Hotlist(menu)) => {
                 // The entries, a row being named and the add/remove row.
                 let n = hotlist::menu(&self.hotlist, &menu.at).len();
                 (menu.selected, n + 1 + usize::from(menu.naming.is_some() && !menu.renaming))
             }
-            Some(Dialog::History { selected }) => (*selected, self.panel(self.active).history().0.len()),
+            Some(Dialog::History { selected }) => (*selected, self.panel(self.ws.active).history().0.len()),
             Some(Dialog::Palette(p)) => (p.selected, p.lines.len()),
             _ => return Task::none(),
         };
@@ -66,21 +66,21 @@ impl App {
     pub(super) fn open_hotlist(&mut self) {
         self.leave_edits();
         // Start on the current folder if it is in the list.
-        let here = &self.panel(self.active).path;
+        let here = &self.panel(self.ws.active).path;
         let (at, selected) = hotlist::find(&self.hotlist, here).unwrap_or_default();
-        self.dialog = Some(Dialog::Hotlist(HotlistMenu { at, selected, ..HotlistMenu::default() }));
+        self.ws.dialog = Some(Dialog::Hotlist(HotlistMenu { at, selected, ..HotlistMenu::default() }));
     }
 
     pub(super) fn open_history(&mut self) {
         self.leave_edits();
-        let (list, current) = self.panel(self.active).history();
+        let (list, current) = self.panel(self.ws.active).history();
         // On the previous folder, so Alt+Down, Enter = Alt+Left.
         let selected = if current + 1 < list.len() { current + 1 } else { current };
-        self.dialog = Some(Dialog::History { selected });
+        self.ws.dialog = Some(Dialog::History { selected });
     }
 
     pub(super) fn hotlist_key(&mut self, named: Option<Named>, text: Option<&str>, mods: keyboard::Modifiers) -> Task<Message> {
-        let Some(Dialog::Hotlist(menu)) = &mut self.dialog else { return Task::none() };
+        let Some(Dialog::Hotlist(menu)) = &mut self.ws.dialog else { return Task::none() };
         if let Some(name) = &mut menu.naming {
             match named {
                 Some(Named::Escape) => menu.naming = None,
@@ -128,7 +128,7 @@ impl App {
                 _ => None,
             };
             if let Some((at, selected)) = place {
-                if let Some(Dialog::Hotlist(menu)) = &mut self.dialog {
+                if let Some(Dialog::Hotlist(menu)) = &mut self.ws.dialog {
                     menu.at = at;
                     menu.selected = selected;
                 }
@@ -137,7 +137,7 @@ impl App {
             return Task::none();
         }
         match named {
-            Some(Named::Escape) => self.dialog = None,
+            Some(Named::Escape) => self.ws.dialog = None,
             Some(Named::ArrowUp) => select((selected + count - 1) % count),
             Some(Named::ArrowDown) => select((selected + 1) % count),
             Some(Named::Home | Named::PageUp) => select(0),
@@ -155,7 +155,7 @@ impl App {
             Some(Named::Delete) if selected < count - 1 => {
                 hotlist::remove(hotlist::menu_mut(&mut self.hotlist, &at), selected);
                 let count = hotlist::menu(&self.hotlist, &at).len() + 1;
-                if let Some(Dialog::Hotlist(menu)) = &mut self.dialog {
+                if let Some(Dialog::Hotlist(menu)) = &mut self.ws.dialog {
                     menu.selected = selected.min(count - 1);
                 }
                 self.save_session();
@@ -181,7 +181,7 @@ impl App {
 
     /// Back from a submenu to the menu above, on the submenu's entry.
     pub(super) fn hotlist_back(&mut self) {
-        if let Some(Dialog::Hotlist(menu)) = &mut self.dialog {
+        if let Some(Dialog::Hotlist(menu)) = &mut self.ws.dialog {
             if let Some(i) = menu.at.pop() {
                 menu.selected = i;
             }
@@ -191,7 +191,7 @@ impl App {
     /// Opens entry `i` of the menu shown (a folder, or a submenu); the index
     /// past the entries adds or removes the active panel's folder there.
     pub(super) fn hotlist_pick(&mut self, i: usize) -> Task<Message> {
-        let Some(Dialog::Hotlist(menu)) = &mut self.dialog else { return Task::none() };
+        let Some(Dialog::Hotlist(menu)) = &mut self.ws.dialog else { return Task::none() };
         let at = menu.at.clone();
         match hotlist::menu(&self.hotlist, &at).get(i) {
             Some(HotItem::Menu { .. }) => {
@@ -201,13 +201,13 @@ impl App {
             }
             Some(HotItem::Folder { path, .. }) => {
                 let path = path.clone();
-                self.dialog = None;
-                return self.start_nav(self.active, Nav::to(path));
+                self.ws.dialog = None;
+                return self.start_nav(self.ws.active, Nav::to(path));
             }
             None => {}
         }
-        self.dialog = None;
-        let here = self.panel(self.active).path.clone();
+        self.ws.dialog = None;
+        let here = self.panel(self.ws.active).path.clone();
         let msg = if hotlist::toggle(hotlist::menu_mut(&mut self.hotlist, &at), &here) {
             format!("Added {} to the hotlist", here.display())
         } else {
@@ -221,21 +221,21 @@ impl App {
     /// Opens folder entry `i` of the menu shown in a new tab and switches to
     /// it (Shift+Enter / middle-click); submenus and the add/remove row do nothing.
     pub(super) fn hotlist_new_tab(&mut self, i: usize) -> Task<Message> {
-        let Some(Dialog::Hotlist(menu)) = &self.dialog else { return Task::none() };
+        let Some(Dialog::Hotlist(menu)) = &self.ws.dialog else { return Task::none() };
         let at = menu.at.clone();
         let Some(path) = hotlist::menu(&self.hotlist, &at).get(i).and_then(HotItem::folder) else {
             return Task::none();
         };
-        self.dialog = None;
-        self.open_tab(self.active, path.to_path_buf(), true)
+        self.ws.dialog = None;
+        self.open_tab(self.ws.active, path.to_path_buf(), true)
     }
 
     pub(super) fn history_key(&mut self, named: Option<Named>, text: Option<&str>) -> Task<Message> {
-        let Some(Dialog::History { selected }) = self.dialog else { return Task::none() };
-        let count = self.panel(self.active).history().0.len();
-        let mut select = |i: usize| self.dialog = Some(Dialog::History { selected: i });
+        let Some(Dialog::History { selected }) = self.ws.dialog else { return Task::none() };
+        let count = self.panel(self.ws.active).history().0.len();
+        let mut select = |i: usize| self.ws.dialog = Some(Dialog::History { selected: i });
         match named {
-            Some(Named::Escape) => self.dialog = None,
+            Some(Named::Escape) => self.ws.dialog = None,
             Some(Named::ArrowUp) => select((selected + count - 1) % count),
             Some(Named::ArrowDown) => select((selected + 1) % count),
             Some(Named::Home | Named::PageUp) => select(0),
@@ -255,9 +255,9 @@ impl App {
     /// Goes to entry `i` of the history list, moving within the history
     /// like Alt+Left / Alt+Right would (so both still work afterwards).
     pub(super) fn history_pick(&mut self, i: usize) -> Task<Message> {
-        self.dialog = None;
-        match self.panel(self.active).history_nav(i) {
-            Some(nav) => self.start_nav(self.active, nav),
+        self.ws.dialog = None;
+        match self.panel(self.ws.active).history_nav(i) {
+            Some(nav) => self.start_nav(self.ws.active, nav),
             None => Task::none(),
         }
     }

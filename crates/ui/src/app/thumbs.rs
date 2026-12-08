@@ -168,7 +168,7 @@ impl App {
 
     /// Ctrl+Shift+F5: thumbnail view on / off for the active tab.
     pub(super) fn toggle_thumbnails(&mut self) {
-        let side = self.active;
+        let side = self.ws.active;
         let rows = self.page_rows();
         let panel = self.panel_mut(side);
         panel.thumbnails = !panel.thumbnails;
@@ -181,14 +181,14 @@ impl App {
     pub(super) fn sync_grids(&mut self) {
         let size = self.thumb_size() as f32;
         let bar = if self.config.show_fkeys { 0.0 } else { FKEYS_H };
-        let estimate = (self.panel_width(1).min(self.panel_width(0)) - scrollbar::WIDTH, self.window_height - CHROME_H + bar);
+        let estimate = (self.panel_width(1).min(self.panel_width(0)) - scrollbar::WIDTH, self.ws.window_height - CHROME_H + bar);
         for side in 0..2 {
-            let (w, h) = match self.thumbs.area[side].get() {
+            let (w, h) = match self.ws.thumbs.area[side].get() {
                 (w, h) if w > 0.0 && h > 0.0 => (w, h),
                 _ => estimate,
             };
             let (cols, rows) = grid_dims(w, h, size);
-            for tab in &mut self.sides[side].tabs {
+            for tab in &mut self.ws.sides[side].tabs {
                 tab.set_grid(cols, rows);
             }
         }
@@ -198,18 +198,18 @@ impl App {
     /// plus a row above and below), up to `MAX_DECODES` at once; the
     /// active side goes first.
     pub(super) fn pump_thumbs(&mut self) -> Task<Message> {
-        if !self.sides.iter().any(|s| s.tabs[s.current].thumbnails) {
+        if !self.ws.sides.iter().any(|s| s.tabs[s.current].thumbnails) {
             return Task::none();
         }
         let size = self.thumb_size();
         let capacity = (CACHE_BYTES / (size as usize * size as usize * 4)).clamp(64, 4096);
-        self.thumbs.cache.borrow_mut().set_capacity(capacity);
-        let free = MAX_DECODES.saturating_sub(self.thumbs.decoding.len());
+        self.ws.thumbs.cache.borrow_mut().set_capacity(capacity);
+        let free = MAX_DECODES.saturating_sub(self.ws.thumbs.decoding.len());
         if free == 0 {
             return Task::none();
         }
         let mut wanted = Vec::new();
-        for side in [self.active, 1 - self.active] {
+        for side in [self.ws.active, 1 - self.ws.active] {
             let panel = self.panel(side);
             if !panel.thumbnails || vfs::in_archive(&panel.path) {
                 continue;
@@ -223,8 +223,8 @@ impl App {
             for i in visible.chain(below).chain(above) {
                 let Some(entry) = panel.entries.get(i).filter(|e| e.kind == EntryKind::File) else { continue };
                 let key = ThumbKey::of(entry, size);
-                if !self.thumbs.decoding.contains(&key)
-                    && !self.thumbs.cache.borrow().contains(&key)
+                if !self.ws.thumbs.decoding.contains(&key)
+                    && !self.ws.thumbs.cache.borrow().contains(&key)
                     && !wanted.contains(&key)
                 {
                     wanted.push(key);
@@ -238,7 +238,7 @@ impl App {
             }
         }
         Task::batch(wanted.into_iter().map(|key| {
-            self.thumbs.decoding.insert(key.clone());
+            self.ws.thumbs.decoding.insert(key.clone());
             let (tx, rx) = iced::futures::channel::oneshot::channel();
             let (path, size) = (key.path.clone(), key.size);
             std::thread::spawn(move || {
@@ -250,19 +250,19 @@ impl App {
 
     /// A decode finished.
     pub(super) fn thumb_done(&mut self, key: ThumbKey, handle: Option<image::Handle>) {
-        self.thumbs.decoding.remove(&key);
-        self.thumbs.cache.borrow_mut().insert(key, handle);
+        self.ws.thumbs.decoding.remove(&key);
+        self.ws.thumbs.cache.borrow_mut().insert(key, handle);
     }
 
     /// Cached 48 px system icon.
     fn big_icon(&self, entry: &Entry) -> Option<image::Handle> {
         let key = super::entry_icon_key(entry);
-        if let Some(handle) = self.thumbs.icons.borrow().get(&key) {
+        if let Some(handle) = self.ws.thumbs.icons.borrow().get(&key) {
             return handle.clone();
         }
         let handle = rc_platform::large_icon(&entry.path, entry.is_dir())
             .map(|icon| image::Handle::from_rgba(icon.width, icon.height, icon.rgba));
-        self.thumbs.icons.borrow_mut().insert(key, handle.clone());
+        self.ws.thumbs.icons.borrow_mut().insert(key, handle.clone());
         handle
     }
 
@@ -274,7 +274,7 @@ impl App {
         let icons_only = vfs::in_archive(&panel.path);
         responsive(move |area| {
             let width = (area.width - scrollbar::WIDTH).max(1.0);
-            self.thumbs.area[side].set((width, area.height));
+            self.ws.thumbs.area[side].set((width, area.height));
             let (cols, rows) = grid_dims(width, area.height, size);
             let len = panel.entries.len();
             let total = len.div_ceil(cols);
@@ -318,7 +318,7 @@ impl App {
         let entry = &panel.entries[index];
         let selected = panel.is_selected(entry);
         let thumb = (!icons_only && entry.kind == EntryKind::File)
-            .then(|| self.thumbs.cache.borrow_mut().get(&ThumbKey::of(entry, size as u32)).cloned().flatten())
+            .then(|| self.ws.thumbs.cache.borrow_mut().get(&ThumbKey::of(entry, size as u32)).cloned().flatten())
             .flatten();
         let opacity = if entry.hidden { 0.5_f32 } else { 1.0 };
         let picture: Element<'_, Message> = match thumb {
@@ -339,7 +339,7 @@ impl App {
         } else {
             theme::c().text
         };
-        let renaming = self.rename.as_ref().filter(|r| r.side == side && r.src == entry.path);
+        let renaming = self.ws.rename.as_ref().filter(|r| r.side == side && r.src == entry.path);
         let label: Element<'_, Message> = match renaming {
             Some(r) => text_input("", &r.text)
                 .id(rename_input_id())
@@ -362,8 +362,8 @@ impl App {
             }
         };
 
-        let drop_target = self.drag.as_ref().is_some_and(|d| {
-            d.active && self.hover == Some((side, index)) && entry.is_dir() && !d.sources.contains(&entry.path)
+        let drop_target = self.ws.drag.as_ref().is_some_and(|d| {
+            d.active && self.ws.hover == Some((side, index)) && entry.is_dir() && !d.sources.contains(&entry.path)
         });
         let background = if drop_target {
             Some(theme::c().drop)
@@ -464,11 +464,11 @@ mod tests {
         crate::app::load_fonts();
         let (mut app, _) = App::new(None, Default::default());
         let size = Size::new(1600.0, 1000.0);
-        (app.window_width, app.window_height) = (size.width, size.height);
+        (app.ws.window_width, app.ws.window_height) = (size.width, size.height);
         for side in 0..2 {
             let mut panel = Panel::open(&dir).expect("bench listing");
             panel.thumbnails = grid;
-            app.sides[side].tabs = vec![panel];
+            app.ws.sides[side].tabs = vec![panel];
         }
         app.sync_grids();
         let thumb = app.thumb_size();
@@ -479,11 +479,11 @@ mod tests {
             let start = panel.view_start(rows);
             for entry in panel.entries.iter().skip(start * cols).take((rows + 2) * cols) {
                 let key = ThumbKey::of(entry, thumb);
-                if entry.kind == EntryKind::File && !app.thumbs.cache.borrow().contains(&key) {
+                if entry.kind == EntryKind::File && !app.ws.thumbs.cache.borrow().contains(&key) {
                     let (w, h) = (thumb, thumb * 3 / 4);
                     let seed = entry.name.len() as u32 + start as u32 * 7;
                     let rgba: Vec<u8> = (0..w * h).flat_map(|p| [(p % w + seed) as u8, (p / w) as u8, seed as u8, 255]).collect();
-                    app.thumbs.cache.borrow_mut().insert(key, Some(image::Handle::from_rgba(w, h, rgba)));
+                    app.ws.thumbs.cache.borrow_mut().insert(key, Some(image::Handle::from_rgba(w, h, rgba)));
                 }
             }
         };

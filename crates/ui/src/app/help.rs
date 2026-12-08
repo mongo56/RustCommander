@@ -154,7 +154,7 @@ pub(super) fn sections(keymap: &keymap::Keymap, users: &[(String, String, String
 impl App {
     pub(super) fn open_help(&mut self) -> Task<Message> {
         self.leave_edits();
-        self.screen = Some(Screen::Help(Help {
+        self.ws.screen = Some(Screen::Help(Help {
             query: String::new(),
             hovered: None,
             sections: sections(&self.keymap, &palette::user_items(&self.user_cmds, &self.user_keys)),
@@ -169,11 +169,11 @@ impl App {
         mods: keyboard::Modifiers,
         text: Option<&str>,
     ) -> Task<Message> {
-        let page = (self.window_height - HELP_CHROME_H).max(LINE);
+        let page = (self.ws.window_height - HELP_CHROME_H).max(LINE);
         // The help key (F1 or whatever it is bound to) closes help again.
         let again = (named.is_some() || mods.control() || mods.alt())
             && self.keymap.command(key, mods) == Some(Command::Help);
-        let Some(h) = self.screen.help_mut() else {
+        let Some(h) = self.ws.screen.help_mut() else {
             return Task::none();
         };
         // Rows shift when the filter or scroll position changes.
@@ -185,8 +185,8 @@ impl App {
                 h.query.clear();
                 return top();
             }
-            Some(Named::Escape | Named::F1) => self.screen = None,
-            _ if again => self.screen = None,
+            Some(Named::Escape | Named::F1) => self.ws.screen = None,
+            _ if again => self.ws.screen = None,
             Some(Named::Backspace) => {
                 h.query.pop();
                 return top();
@@ -329,7 +329,7 @@ impl App {
         ];
         let footer = theme::key_hints_footer(
             HINTS,
-            self.window_width,
+            self.ws.window_width,
             170.0,
             theme::PAD_TIGHT,
             theme::SPACING_LOOSE,

@@ -66,12 +66,12 @@ impl App {
     pub(super) fn git_check(&mut self, changed: Option<&Path>) -> Task<Message> {
         let mut tasks = Vec::new();
         for side in 0..2 {
-            let path = &self.sides[side].tabs[self.sides[side].current].path;
-            let g = &self.git[side];
+            let path = &self.ws.sides[side].tabs[self.ws.sides[side].current].path;
+            let g = &self.ws.git[side];
             if !self.config.git_status || self.git_missing || vfs::is_virtual(path) || vfs::is_net_listing(path)
             {
                 if g.view.is_some() || g.want.is_some() {
-                    self.git[side] = GitSide::default();
+                    self.ws.git[side] = GitSide::default();
                 }
                 continue;
             }
@@ -81,9 +81,9 @@ impl App {
                 continue;
             }
             let path = path.clone();
-            self.git_gen += 1;
-            let gen = self.git_gen;
-            self.git[side].want = Some((path, gen));
+            self.ws.git_gen += 1;
+            let gen = self.ws.git_gen;
+            self.ws.git[side].want = Some((path, gen));
             if covered {
                 tasks.push(delayed(DEBOUNCE, Message::Git(GitMsg::Start(side, gen))));
             } else {
@@ -96,7 +96,7 @@ impl App {
     /// Starts the query for the wanted folder, or queues it behind the one
     /// that is running.
     fn git_start(&mut self, side: usize) -> Task<Message> {
-        let g = &mut self.git[side];
+        let g = &mut self.ws.git[side];
         let Some((folder, gen)) = g.want.clone() else { return Task::none() };
         if g.running {
             g.queued = true;
@@ -119,13 +119,13 @@ impl App {
         match msg {
             GitMsg::Start(side, gen) => {
                 // Only the newest request starts.
-                if self.git[side].want.as_ref().is_some_and(|(_, g)| *g == gen) {
+                if self.ws.git[side].want.as_ref().is_some_and(|(_, g)| *g == gen) {
                     return self.git_start(side);
                 }
                 Task::none()
             }
             GitMsg::Done(side, gen, result) => {
-                let g = &mut self.git[side];
+                let g = &mut self.ws.git[side];
                 g.running = false;
                 let current = g.want.as_ref().is_some_and(|(_, w)| *w == gen);
                 if current {
@@ -138,7 +138,7 @@ impl App {
                         }
                         Err(true) => {
                             self.git_missing = true;
-                            self.git = Default::default();
+                            self.ws.git = Default::default();
                             return Task::none();
                         }
                         Err(false) => {
@@ -147,7 +147,7 @@ impl App {
                         }
                     }
                 }
-                if std::mem::take(&mut self.git[side].queued) {
+                if std::mem::take(&mut self.ws.git[side].queued) {
                     return self.git_start(side);
                 }
                 Task::none()

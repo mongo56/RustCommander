@@ -244,15 +244,15 @@ fn load(path: PathBuf, kind: EntryKind, gen: u64, cancel: Arc<AtomicBool>) -> Ta
 impl App {
     /// `cm_QuickView`: turns the preview in the other panel's area on or off.
     pub(super) fn toggle_quick_view(&mut self) {
-        if self.quick_view.take().is_some() {
+        if self.ws.quick_view.take().is_some() {
             return;
         }
         if self.left_hidden() {
             self.info("Quick view needs both panels shown");
             return;
         }
-        self.quick_view = Some(QuickView {
-            side: 1 - self.active,
+        self.ws.quick_view = Some(QuickView {
+            side: 1 - self.ws.active,
             want: None,
             gate: Gate::default(),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -264,22 +264,22 @@ impl App {
     /// After each update: leaves quick view when its side became active or
     /// hidden, and starts the debounce when the cursor entry changed.
     pub(super) fn quick_view_check(&mut self) -> Task<Message> {
-        let Some(q) = &self.quick_view else { return Task::none() };
-        if self.active == q.side || (q.side == 0 && self.left_hidden()) {
-            self.quick_view = None;
+        let Some(q) = &self.ws.quick_view else { return Task::none() };
+        if self.ws.active == q.side || (q.side == 0 && self.left_hidden()) {
+            self.ws.quick_view = None;
             return Task::none();
         }
         // Full-window tools cover it; catch up once they close.
-        if self.screen.is_some() {
+        if self.ws.screen.is_some() {
             return Task::none();
         }
-        let want = self.panel(self.active).current().map(Want::of);
+        let want = self.panel(self.ws.active).current().map(Want::of);
         if q.want == want {
             return Task::none();
         }
         self.next_listing += 1;
         let gen = self.next_listing;
-        let Some(q) = self.quick_view.as_mut() else { return Task::none() };
+        let Some(q) = self.ws.quick_view.as_mut() else { return Task::none() };
         q.cancel.store(true, Ordering::Relaxed);
         q.cancel = Arc::new(AtomicBool::new(false));
         q.gate.change(gen);
@@ -295,7 +295,7 @@ impl App {
 
     /// Starts loading generation `gen` (the current entry).
     fn quick_view_start(&mut self, gen: Option<u64>) -> Task<Message> {
-        let (Some(gen), Some(q)) = (gen, self.quick_view.as_ref()) else { return Task::none() };
+        let (Some(gen), Some(q)) = (gen, self.ws.quick_view.as_ref()) else { return Task::none() };
         match &q.want {
             Some(w) => load(w.path.clone(), w.kind, gen, q.cancel.clone()),
             None => Task::none(),
@@ -303,7 +303,7 @@ impl App {
     }
 
     pub(super) fn quick_view_update(&mut self, msg: QvMsg) -> Task<Message> {
-        let Some(q) = self.quick_view.as_mut() else { return Task::none() };
+        let Some(q) = self.ws.quick_view.as_mut() else { return Task::none() };
         match msg {
             QvMsg::Settle(gen) => {
                 let start = q.gate.settle(gen);
@@ -331,7 +331,7 @@ impl App {
             }
             QvMsg::Click => {
                 let side = q.side;
-                self.quick_view = None;
+                self.ws.quick_view = None;
                 self.focus_panel(side);
             }
         }

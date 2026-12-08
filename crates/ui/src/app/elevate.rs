@@ -35,13 +35,13 @@ impl App {
             let allowed = ops::elevated::ElevatedJob::from_job(&retry).is_some_and(|j| j.check().is_ok());
             // Not over another question or an edit: the status line already
             // shows the error.
-            let busy = self.dialog.is_some() || self.rename.is_some() || self.path_edit.is_some() || self.screen.is_some();
+            let busy = self.ws.dialog.is_some() || self.ws.rename.is_some() || self.ws.path_edit.is_some() || self.ws.screen.is_some();
             if !allowed || busy {
                 return Task::none();
             }
             let task = self.open_dialog(Dialog::Elevate { job: retry, count: denied.len() });
             // The default button: retry.
-            self.dialog_focus = Some(1);
+            self.ws.dialog_focus = Some(1);
             task
         }
         #[cfg(not(windows))]
@@ -71,8 +71,8 @@ impl App {
         let focus = match &job {
             // The first new folder of "a\b" (the one the panel shows).
             Job::MakeDir(path) | Job::Rename { to: path, .. } => {
-                let shown = path.strip_prefix(&self.panel(self.active).path).ok().and_then(|p| p.iter().next());
-                shown.map(|n| (self.active, n.to_string_lossy().into_owned()))
+                let shown = path.strip_prefix(&self.panel(self.ws.active).path).ok().and_then(|p| p.iter().next());
+                shown.map(|n| (self.ws.active, n.to_string_lossy().into_owned()))
             }
             _ => None,
         };

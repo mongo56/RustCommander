@@ -6,15 +6,15 @@ impl App {
     fn session(&self) -> Session {
         let side = |s: &Side| SideState { current: s.current, tabs: s.tabs.iter().map(TabState::from_panel).collect() };
         Session {
-            width: self.window_width,
-            height: self.window_height,
-            active: self.active,
-            left: side(&self.sides[0]),
-            right: side(&self.sides[1]),
+            width: self.ws.window_width,
+            height: self.ws.window_height,
+            active: self.ws.active,
+            left: side(&self.ws.sides[0]),
+            right: side(&self.ws.sides[1]),
             hotlist: self.hotlist.clone(),
-            hotlist_tree: self.tree.shown,
-            hide_left: self.tree.hide_left,
-            tree_width: self.tree.width,
+            hotlist_tree: self.ws.tree.shown,
+            hide_left: self.ws.tree.hide_left,
+            tree_width: self.ws.tree.width,
             compare: self.compare_unsaved,
             recent_commands: self.recent_commands.iter().map(|c| c.id().to_owned()).collect(),
             skipped_update: self.skipped_update.clone(),
@@ -25,10 +25,10 @@ impl App {
             tool_windows: self.tool_places.iter().map(|(k, p)| (k.clone(), (*p).into())).collect(),
             panel_zoom: self.panel_zoom,
             hide_markdown_toc: !self.md_toc,
-            split: self.split,
+            split: self.ws.split,
             du_split: self.du_split,
             columns: self.columns,
-            window: self.placement.map(Into::into),
+            window: self.ws.placement.map(Into::into),
             editor: String::new(),
         }
     }
@@ -93,7 +93,7 @@ impl App {
     /// Opens `path` in the editor from `config.toml` (F4, Shift+F4).
     pub(in crate::app) fn edit_file(&mut self, path: &Path, name: &str) {
         self.refresh_config();
-        self.status = Some(match crate::editor::launch(&self.config.editor, path) {
+        self.ws.status = Some(match crate::editor::launch(&self.config.editor, path) {
             Ok(_) => (format!("Editing {name}"), Tone::Success),
             Err(e) => (format!("Can't start the editor: {e}"), Tone::Error),
         });
@@ -103,8 +103,8 @@ impl App {
     /// above an archive or server location).
     pub(in crate::app) fn open_terminal(&mut self) {
         self.refresh_config();
-        let dir = self.panel(self.active).path.ancestors().find(|p| !vfs::is_virtual(p) && p.is_dir()).map(Path::to_owned);
-        self.status = Some(match dir {
+        let dir = self.panel(self.ws.active).path.ancestors().find(|p| !vfs::is_virtual(p) && p.is_dir()).map(Path::to_owned);
+        self.ws.status = Some(match dir {
             None => ("No folder on disk here to open a terminal in".into(), Tone::Error),
             Some(dir) => match crate::terminal::launch(&self.config.terminal, &dir) {
                 Ok(()) => (format!("Terminal opened in {}", dir.display()), Tone::Success),
@@ -138,7 +138,7 @@ impl App {
     /// (`Message::Quit`).
     pub(in crate::app) fn quit(&self) -> Task<Message> {
         self.net.cancel();
-        let main = window::run(self.main_window, |h| rc_platform::window_placement(native_handle(h))).map(Message::Quit);
+        let main = window::run(self.ws.id, |h| rc_platform::window_placement(native_handle(h))).map(Message::Quit);
         // The detached terminal's and the tool windows' places first, for the session.
         let tools = self.read_tool_places();
         match &self.term_win {
@@ -182,7 +182,7 @@ impl App {
 
     pub(in crate::app) fn after_change(&mut self) {
         let rows = [self.panel_rows(0), self.panel_rows(1)];
-        for (side, rows) in self.sides.iter_mut().zip(rows) {
+        for (side, rows) in self.ws.sides.iter_mut().zip(rows) {
             side.tabs[side.current].ensure_visible(rows);
         }
     }

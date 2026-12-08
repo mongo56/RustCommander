@@ -162,7 +162,7 @@ fn plural(n: usize, what: &str) -> String {
 
 impl App {
     pub(super) fn open_multi_rename(&mut self) -> Task<Message> {
-        let side = self.active;
+        let side = self.ws.active;
         let panel = self.panel(side);
         if panel.results().is_some() {
             self.info("Multi-rename doesn't work on search results yet");
@@ -198,13 +198,13 @@ impl App {
         };
         mr.read_others();
         mr.refresh();
-        self.screen = Some(Screen::MultiRename(Box::new(mr)));
+        self.ws.screen = Some(Screen::MultiRename(Box::new(mr)));
         Task::batch([operation::focus(name_input_id()), operation::move_cursor_to_end(name_input_id())])
     }
 
     fn close_multi_rename(&mut self) {
         self.sync_rename_panel();
-        if let Some(mr) = self.screen.take_multi_rename() {
+        if let Some(mr) = self.ws.screen.take_multi_rename() {
             self.rename_opts = mr.opts;
             self.rename_undo = mr.undo;
         }
@@ -214,7 +214,7 @@ impl App {
     /// their panel under their current names (if they were selected when it
     /// opened) and puts the cursor on the first.
     fn sync_rename_panel(&mut self) {
-        let Some(mr) = self.screen.multi_rename() else {
+        let Some(mr) = self.ws.screen.multi_rename() else {
             return;
         };
         if self.panel(mr.side).path != mr.dir {
@@ -233,7 +233,7 @@ impl App {
 
     /// Starts editing the new name of row `i` (clamped), focusing its box.
     fn edit_row(&mut self, i: usize, scroll: bool) -> Task<Message> {
-        let Some(mr) = self.screen.multi_rename_mut() else {
+        let Some(mr) = self.ws.screen.multi_rename_mut() else {
             return Task::none();
         };
         let n = mr.entries.len().min(MAX_ROWS);
@@ -256,7 +256,7 @@ impl App {
     }
 
     pub(super) fn multi_rename_update(&mut self, msg: MrMsg) -> Task<Message> {
-        let Some(mr) = self.screen.multi_rename_mut() else {
+        let Some(mr) = self.ws.screen.multi_rename_mut() else {
             return Task::none();
         };
         match msg {
@@ -371,7 +371,7 @@ impl App {
         mods: keyboard::Modifiers,
         captured: bool,
     ) -> Task<Message> {
-        let editing = self.screen.multi_rename().and_then(|mr| mr.editing);
+        let editing = self.ws.screen.multi_rename().and_then(|mr| mr.editing);
         let msg = match named {
             Some(Named::Escape) if editing.is_some() => MrMsg::EditDone,
             Some(Named::ArrowUp) if editing.is_some() => {
@@ -379,7 +379,7 @@ impl App {
             }
             Some(Named::ArrowDown) if editing.is_some() => return self.edit_row(editing.unwrap_or(0) + 1, true),
             Some(Named::F2) => {
-                let last = self.screen.multi_rename().map_or(0, |mr| mr.last_edit);
+                let last = self.ws.screen.multi_rename().map_or(0, |mr| mr.last_edit);
                 return self.edit_row(last, true);
             }
             Some(Named::Escape) => MrMsg::Close,
@@ -393,7 +393,7 @@ impl App {
                 if !mods.control() || mods.alt() {
                     return Task::none();
                 }
-                let Some(mr) = self.screen.multi_rename() else {
+                let Some(mr) = self.ws.screen.multi_rename() else {
                     return Task::none();
                 };
                 match c.to_ascii_lowercase().as_str() {
@@ -567,7 +567,7 @@ impl App {
                     (&["Tab"], "next field"),
                     (&["Esc"], "close"),
                 ];
-                theme::key_hints_row(HINTS, self.window_width - 360.0)
+                theme::key_hints_row(HINTS, self.ws.window_width - 360.0)
             }
         };
         let action = |label: &'a str, msg: MrMsg, primary: bool| {

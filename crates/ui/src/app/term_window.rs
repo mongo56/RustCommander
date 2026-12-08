@@ -35,17 +35,17 @@ impl App {
     /// The window terminals are drawn in has the focus (the detached one
     /// while detached, else the main window).
     pub(in crate::app) fn term_area_focused(&self) -> bool {
-        self.term_win.as_ref().map_or(self.focused, |w| w.focused)
+        self.term_win.as_ref().map_or(self.ws.focused, |w| w.focused)
     }
 
     /// The size of the area terminals are drawn in.
     pub(in crate::app) fn term_area(&self) -> Size {
-        self.term_win.as_ref().map_or(Size::new(self.window_width, self.window_height), |w| w.size)
+        self.term_win.as_ref().map_or(Size::new(self.ws.window_width, self.ws.window_height), |w| w.size)
     }
 
     /// The window terminals are drawn in.
     pub(in crate::app) fn term_area_window(&self) -> window::Id {
-        self.term_win.as_ref().map_or(self.main_window, |w| w.id)
+        self.term_win.as_ref().map_or(self.ws.id, |w| w.id)
     }
 
     /// `DetachTerminal`: the terminals into a window of their own, or back
@@ -69,13 +69,13 @@ impl App {
             return task;
         };
         // Out of the main window.
-        if self.screen.term().is_some() {
-            self.screen = None;
+        if self.ws.screen.term().is_some() {
+            self.ws.screen = None;
         }
-        self.term_drop = None;
-        self.term_slide = None;
-        self.term_drop_keys = false;
-        let size = first_size(Size::new(self.window_width, self.window_height));
+        self.ws.term_drop = None;
+        self.ws.term_slide = None;
+        self.ws.term_drop_keys = false;
+        let size = first_size(Size::new(self.ws.window_width, self.ws.window_height));
         // Hidden until it has its taskbar button and its place.
         let (id, open) = window::open(window::Settings {
             size,
@@ -116,14 +116,14 @@ impl App {
     /// Closes the detached window `id` (its place is kept first); the main
     /// window gets the focus.
     fn close_term_window(&self, id: window::Id) -> Task<Message> {
-        self.read_term_win_place(id).chain(window::close(id)).chain(window::gain_focus(self.main_window))
+        self.read_term_win_place(id).chain(window::close(id)).chain(window::gain_focus(self.ws.id))
     }
 
     /// The terminals back into the main window (shown in the whole window
     /// unless another tool shows there); the detached window closes.
     pub(in crate::app) fn dock_term(&mut self) -> Task<Message> {
         let Some(w) = self.term_win.take() else { return Task::none() };
-        if self.screen.is_none() && self.term(w.term).is_some() {
+        if self.ws.screen.is_none() && self.term(w.term).is_some() {
             self.show_term(w.term);
         } else {
             self.sync_term_visible();
@@ -165,7 +165,7 @@ impl App {
 
     /// The panels: from the detached window, the main window gets the focus.
     pub(in crate::app) fn focus_main(&self) -> Task<Message> {
-        window::gain_focus(self.main_window)
+        window::gain_focus(self.ws.id)
     }
 
     /// An event from a window other than the main one.
@@ -225,7 +225,7 @@ impl App {
             .height(Length::Fill)
             .style(filled(theme::c().bg))
             .into();
-        match &self.dialog {
+        match &self.ws.dialog {
             Some(d @ Dialog::CloseTerm { .. }) => {
                 stack![base, opaque(center(self.dialog_view(d)).style(theme::backdrop))].into()
             }

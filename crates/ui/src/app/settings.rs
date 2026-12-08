@@ -421,11 +421,11 @@ impl App {
     pub(super) fn open_settings(&mut self) -> Task<Message> {
         self.leave_edits();
         self.refresh_config();
-        let back_to_term = self.screen.term().copied();
+        let back_to_term = self.ws.screen.term().copied();
         if back_to_term.is_some() {
             self.hide_term();
         }
-        self.screen = Some(Screen::Settings(Box::new(Settings {
+        self.ws.screen = Some(Screen::Settings(Box::new(Settings {
             page: Page::General,
             row: [0; 3],
             editor: self.config.editor.clone(),
@@ -465,7 +465,7 @@ impl App {
     /// `done` (or the error) in the footer.
     fn settings_write(&mut self, edits: &[Edit], done: String) {
         let result = crate::config::write(edits).and_then(|()| self.reload_config());
-        if let Some(s) = self.screen.settings_mut() {
+        if let Some(s) = self.ws.screen.settings_mut() {
             s.note = Some(match result {
                 Ok(()) => (done, Tone::Success),
                 Err(e) => (format!("Not saved: {e}"), Tone::Error),
@@ -477,7 +477,7 @@ impl App {
     fn settings_use_editor(&mut self, path: &std::path::Path) -> Task<Message> {
         let text = path.display().to_string();
         let text = if text.contains(' ') { format!("\"{text}\"") } else { text };
-        if let Some(s) = self.screen.settings_mut() {
+        if let Some(s) = self.ws.screen.settings_mut() {
             s.row[0] = ROW_EDITOR;
             s.editor = text;
         }
@@ -487,7 +487,7 @@ impl App {
 
     /// Makes `command` the terminal command line and saves.
     fn settings_use_terminal(&mut self, command: String) -> Task<Message> {
-        if let Some(s) = self.screen.settings_mut() {
+        if let Some(s) = self.ws.screen.settings_mut() {
             s.row[0] = ROW_TERMINAL;
             s.terminal = command;
         }
@@ -497,17 +497,17 @@ impl App {
 
     /// Saves changed editor / terminal / shell commands (on Enter, leaving the page, closing).
     fn settings_save_editor(&mut self) {
-        let Some(s) = self.screen.settings() else { return };
+        let Some(s) = self.ws.screen.settings() else { return };
         if s.editor != self.config.editor {
             let editor = s.editor.trim().to_owned();
             self.settings_write(&[Edit::Text("editor", editor)], "Editor saved".into());
         }
-        let Some(s) = self.screen.settings() else { return };
+        let Some(s) = self.ws.screen.settings() else { return };
         if s.terminal != self.config.terminal {
             let terminal = s.terminal.trim().to_owned();
             self.settings_write(&[Edit::Text("terminal", terminal)], "Terminal saved".into());
         }
-        let Some(s) = self.screen.settings() else { return };
+        let Some(s) = self.ws.screen.settings() else { return };
         if s.shell != self.config.builtin_shell {
             let shell = s.shell.trim().to_owned();
             self.settings_write(&[Edit::Text("builtin_shell", shell)], "Built-in terminal shell saved".into());
@@ -516,7 +516,7 @@ impl App {
 
     /// Closes the colour picker; `keep` false puts the old colours back.
     fn picker_close(&mut self, keep: bool) {
-        if let Some(p) = self.screen.settings_mut().and_then(|s| s.picker.take()) {
+        if let Some(p) = self.ws.screen.settings_mut().and_then(|s| s.picker.take()) {
             if !keep {
                 theme::set(p.saved);
                 theme::set_term(p.saved_term);
@@ -526,7 +526,7 @@ impl App {
 
     /// Applies the picker's colour to the running app (not saved).
     fn picker_preview(&mut self) {
-        let Some(p) = self.screen.settings_mut().and_then(|s| s.picker.as_mut()) else { return };
+        let Some(p) = self.ws.screen.settings_mut().and_then(|s| s.picker.as_mut()) else { return };
         let color = p.color();
         p.hex = theme::to_hex(color);
         if p.i < APP_COLORS {
@@ -541,9 +541,9 @@ impl App {
     fn settings_close(&mut self) {
         self.picker_close(false);
         self.settings_save_editor();
-        if let Some(Screen::Settings(s)) = &self.screen {
+        if let Some(Screen::Settings(s)) = &self.ws.screen {
             let back = s.back_to_term;
-            self.screen = None;
+            self.ws.screen = None;
             if let Some(id) = back {
                 self.show_term(id);
             }
@@ -557,7 +557,7 @@ impl App {
 
     /// Keeps the selected row in view (its place among the visible rows).
     fn settings_snap(&self) -> Task<Message> {
-        let Some(s) = self.screen.settings() else { return Task::none() };
+        let Some(s) = self.ws.screen.settings() else { return Task::none() };
         let visible = self.settings_visible(s);
         let at = visible.iter().position(|&r| r == s.row[s.page.index()]).unwrap_or(0);
         let y = if visible.len() > 1 { at as f32 / (visible.len() - 1) as f32 } else { 0.0 };
@@ -567,9 +567,9 @@ impl App {
     /// The current page's filter changed: the selection moves to a row still shown
     /// (the first one on the keys page, whose rows are renumbered), the list follows.
     fn settings_filtered(&mut self) -> Task<Message> {
-        let Some(s) = self.screen.settings() else { return Task::none() };
+        let Some(s) = self.ws.screen.settings() else { return Task::none() };
         let visible = self.settings_visible(s);
-        let Some(s) = self.screen.settings_mut() else { return Task::none() };
+        let Some(s) = self.ws.screen.settings_mut() else { return Task::none() };
         let row = &mut s.row[s.page.index()];
         if s.page == Page::Keys || !visible.contains(row) {
             *row = visible.first().copied().unwrap_or(0);
@@ -581,14 +581,14 @@ impl App {
     fn settings_page(&mut self, page: Page) -> Task<Message> {
         self.picker_close(false);
         // The old page's note (e.g. "Theme: Nord") doesn't belong on the new page; errors stay.
-        if let Some(s) = self.screen.settings_mut() {
+        if let Some(s) = self.ws.screen.settings_mut() {
             if s.note.as_ref().is_some_and(|(_, tone)| !matches!(tone, Tone::Error)) {
                 s.note = None;
             }
         }
         // Saving a pending editor/terminal path may set a fresh note, which is kept.
         self.settings_save_editor();
-        let Some(s) = self.screen.settings_mut() else { return Task::none() };
+        let Some(s) = self.ws.screen.settings_mut() else { return Task::none() };
         s.page = page;
         // Each page keeps its filter text; typing stops going to it.
         s.filtering = false;
@@ -600,7 +600,7 @@ impl App {
 
     /// Enter / Space / a click on the selected row.
     fn settings_activate(&mut self) -> Task<Message> {
-        let Some(s) = self.screen.settings() else { return Task::none() };
+        let Some(s) = self.ws.screen.settings() else { return Task::none() };
         let row = s.row[s.page.index()];
         match s.page {
             Page::General => match row {
@@ -644,7 +644,7 @@ impl App {
 
     /// Binds `name` to the command being captured.
     fn settings_bind(&mut self, name: String) {
-        let Some(c) = self.screen.settings_mut().and_then(|s| s.capture.take()) else { return };
+        let Some(c) = self.ws.screen.settings_mut().and_then(|s| s.capture.take()) else { return };
         let mut edits = Vec::new();
         if !c.add {
             edits.extend(self.keymap.unbind(c.cmd).into_iter().filter(|(n, _)| *n != name));
@@ -666,7 +666,7 @@ impl App {
         physical: &keyboard::key::Physical,
         mods: keyboard::Modifiers,
     ) {
-        let Some(s) = self.screen.settings_mut() else { return };
+        let Some(s) = self.ws.screen.settings_mut() else { return };
         let Some(c) = &mut s.capture else { return };
         match named {
             Some(Named::Escape) => {
@@ -721,7 +721,7 @@ impl App {
         if matches!(msg, SettingsMsg::Click(_) | SettingsMsg::Theme(_) | SettingsMsg::ResetColor(_)) {
             self.picker_close(false);
         }
-        let Some(s) = self.screen.settings_mut() else { return Task::none() };
+        let Some(s) = self.ws.screen.settings_mut() else { return Task::none() };
         if !matches!(msg, SettingsMsg::ResetAllKeys) {
             s.reset_all = false;
         }
@@ -768,7 +768,7 @@ impl App {
                 let state = if on { "shown" } else { "hidden" };
                 self.settings_write(&[Edit::Flag("show_hidden", on)], format!("Hidden files {state} in every tab"));
                 // Every open tab follows; Ctrl+H still toggles one tab.
-                for side in &mut self.sides {
+                for side in &mut self.ws.sides {
                     for tab in &mut side.tabs {
                         tab.show_hidden = on;
                     }
@@ -841,7 +841,7 @@ impl App {
                     Ok(()) => ("Compare options saved".into(), Tone::Success),
                     Err(e) => (format!("Not saved: {e}"), Tone::Error),
                 };
-                if let Some(s) = self.screen.settings_mut() {
+                if let Some(s) = self.ws.screen.settings_mut() {
                     s.note = Some(note);
                 }
             }
@@ -888,10 +888,10 @@ impl App {
                     self.edit_file(&path, "config.toml");
                 }
                 let note = match result {
-                    Ok(()) => self.status.clone().unwrap_or(("Editing config.toml".into(), Tone::Success)),
+                    Ok(()) => self.ws.status.clone().unwrap_or(("Editing config.toml".into(), Tone::Success)),
                     Err(e) => (format!("Can't create config.toml: {e}"), Tone::Error),
                 };
-                if let Some(s) = self.screen.settings_mut() {
+                if let Some(s) = self.ws.screen.settings_mut() {
                     s.note = Some(note);
                 }
             }
@@ -945,7 +945,7 @@ impl App {
                 s.row[2] = 0;
                 let name = theme::preset(id).map_or(id, |p| p.name);
                 self.settings_write(&[Edit::Text("theme", id.to_owned()), Edit::ClearColors], format!("Theme: {name}"));
-                if let Some(s) = self.screen.settings_mut() {
+                if let Some(s) = self.ws.screen.settings_mut() {
                     s.hex = current_hex();
                 }
             }
@@ -978,7 +978,7 @@ impl App {
                     (Edit::TermColor(name.to_owned(), None), format!("{name}: the default colour"))
                 };
                 self.settings_write(&[change], done);
-                if let Some(s) = self.screen.settings_mut() {
+                if let Some(s) = self.ws.screen.settings_mut() {
                     s.hex = current_hex();
                 }
                 return blur();
@@ -1018,7 +1018,7 @@ impl App {
                             p.s = sat * 100.0;
                             p.v = v * 100.0;
                             self.picker_preview();
-                            if let Some(p) = self.screen.settings_mut().and_then(|s| s.picker.as_mut()) {
+                            if let Some(p) = self.ws.screen.settings_mut().and_then(|s| s.picker.as_mut()) {
                                 p.hex = value;
                             }
                         }
@@ -1075,7 +1075,7 @@ impl App {
         text: Option<&str>,
         captured: bool,
     ) -> Task<Message> {
-        let Some(s) = self.screen.settings_mut() else { return Task::none() };
+        let Some(s) = self.ws.screen.settings_mut() else { return Task::none() };
         // The colour picker takes Enter (OK) and Esc (cancel) and nothing else.
         if s.picker.is_some() {
             return match named {
@@ -1094,9 +1094,10 @@ impl App {
         if captured {
             return Task::none();
         }
-        let Some(s) = self.screen.settings() else { return Task::none() };
+        let Some(s) = self.ws.screen.settings() else { return Task::none() };
         let visible = self.settings_visible(s);
-        let Some(s) = self.screen.settings_mut() else { return Task::none() };
+        let window_height = self.ws.window_height;
+        let Some(s) = self.ws.screen.settings_mut() else { return Task::none() };
         let page = s.page;
         let row = s.row[page.index()];
         let plain = !mods.control() && !mods.alt() && !mods.logo();
@@ -1119,7 +1120,7 @@ impl App {
                 s.row[page.index()] = to;
             }
         };
-        let page_rows = ((self.window_height - 160.0) / ROW_H).max(1.0) as isize;
+        let page_rows = ((window_height - 160.0) / ROW_H).max(1.0) as isize;
         match named {
             // Esc clears the filter first, then closes.
             Some(Named::Escape) if s.filtering || !s.filter[page.index()].is_empty() => {
@@ -1853,7 +1854,7 @@ mod tests {
         crate::app::load_fonts();
         let (mut app, _) = App::new(None, Default::default());
         let size = Size::new(1600.0, 1000.0);
-        (app.window_width, app.window_height) = (size.width, size.height);
+        (app.ws.window_width, app.ws.window_height) = (size.width, size.height);
         let _ = app.open_settings();
         let mut bench = Bench::new(size, 1.0, iced::Font::with_name("Segoe UI"));
         let limits = bench.limits();

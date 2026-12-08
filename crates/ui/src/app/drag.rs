@@ -6,17 +6,17 @@ impl App {
     // ---- drag & drop ------------------------------------------------------
 
     pub(in crate::app) fn update_drag(&mut self) -> Task<Message> {
-        let mouse = self.mouse;
-        let (width, height) = (self.window_width, self.window_height);
-        let Some(drag) = &mut self.drag else { return Task::none() };
+        let mouse = self.ws.mouse;
+        let (width, height) = (self.ws.window_width, self.ws.window_height);
+        let Some(drag) = &mut self.ws.drag else { return Task::none() };
 
         if drag.active {
             // Leaving the window hands the drag over to Windows, so it can
             // be dropped on Explorer, the desktop or another app.
             let outside = mouse.x < 0.0 || mouse.y < 0.0 || mouse.x > width || mouse.y > height;
             if outside {
-                if let Some(drag) = self.drag.take() {
-                    self.hover = None;
+                if let Some(drag) = self.ws.drag.take() {
+                    self.ws.hover = None;
                     let Some((folder, items)) = self.shell_items_extracted(drag.side, drag.sources) else {
                         return Task::none();
                     };
@@ -32,12 +32,12 @@ impl App {
         }
         let side = drag.side;
         let sources = self.target_paths(side);
-        match &mut self.drag {
+        match &mut self.ws.drag {
             Some(drag) if !sources.is_empty() => {
                 drag.sources = sources;
                 drag.active = true;
             }
-            _ => self.drag = None, // e.g. dragging ".."
+            _ => self.ws.drag = None, // e.g. dragging ".."
         }
         Task::none()
     }
@@ -47,13 +47,13 @@ impl App {
     /// (with Ctrl: on top of the selection, deselecting if the row was
     /// selected). A plain click moves the cursor; a double click opens.
     pub(in crate::app) fn sweep_press(&mut self, side: usize, index: usize) -> Task<Message> {
-        let (ctrl, shift) = (self.modifiers.control(), self.modifiers.shift());
+        let (ctrl, shift) = (self.ws.modifiers.control(), self.ws.modifiers.shift());
         if shift {
             return self.handle(Message::Click(side, index));
         }
         self.leave_edits();
         self.focus_panel(side);
-        self.drag = None;
+        self.ws.drag = None;
         let panel = self.panel_mut(side);
         let Some(entry) = panel.entries.get(index) else { return Task::none() };
         let select = !(ctrl && !entry.is_parent() && panel.is_selected(entry));
@@ -65,43 +65,44 @@ impl App {
             panel.set_cursor(index);
         }
         panel.mark_anchor();
-        self.sweep =
+        self.ws.sweep =
             Some(Sweep { side, start: index, base, select, applied: ctrl, top: None, local_y: None, edge: 0.0, ticking: false });
         if ctrl {
-            self.last_click = None;
+            self.ws.last_click = None;
             return Task::none();
         }
         let now = Instant::now();
-        if matches!(self.last_click, Some((s, i, t)) if s == side && i == index && now - t < DOUBLE_CLICK) {
-            self.last_click = None;
-            self.sweep = None;
+        if matches!(self.ws.last_click, Some((s, i, t)) if s == side && i == index && now - t < DOUBLE_CLICK) {
+            self.ws.last_click = None;
+            self.ws.sweep = None;
             return self.run(Command::Open);
         }
-        self.last_click = Some((side, index, now));
+        self.ws.last_click = Some((side, index, now));
         Task::none()
     }
 
     /// The mouse entered row `index` of `side` during a sweep.
     pub(in crate::app) fn sweep_to(&mut self, side: usize, index: usize) {
-        let Some(mut sweep) = self.sweep.take() else { return };
+        let Some(mut sweep) = self.ws.sweep.take() else { return };
         if sweep.side == side && (sweep.applied || index != sweep.start) {
             sweep.applied = true;
-            self.last_click = None;
+            self.ws.last_click = None;
             self.panel_mut(side).sweep_to(sweep.start, index, &sweep.base, sweep.select);
         }
-        self.sweep = Some(sweep);
+        self.ws.sweep = Some(sweep);
     }
 
     /// Window mouse move during a sweep: inside the list it sweeps to the
     /// row under the mouse (rows are recycled while scrolling, so their own
     /// enter events miss some); above or below it, auto-scroll starts.
     pub(in crate::app) fn sweep_moved(&mut self, position: Point) -> Task<Message> {
-        let Some(sweep) = self.sweep.as_mut() else { return Task::none() };
+        let ws = &mut *self.ws;
+        let Some(sweep) = ws.sweep.as_mut() else { return Task::none() };
         if let Some(y) = sweep.local_y.take() {
             sweep.top = Some(position.y - y);
         }
         let (side, Some(top)) = (sweep.side, sweep.top) else { return Task::none() };
-        let bottom = top + self.list_h[side].get();
+        let bottom = top + ws.list_h[side].get();
         sweep.edge = if position.y < top {
             position.y - top
         } else if position.y >= bottom {
@@ -126,7 +127,7 @@ impl App {
 
     /// Schedules the next auto-scroll step unless one is on its way.
     fn sweep_schedule(&mut self) -> Task<Message> {
-        match self.sweep.as_mut() {
+        match self.ws.sweep.as_mut() {
             Some(sweep) if sweep.edge != 0.0 && !sweep.ticking => {
                 sweep.ticking = true;
                 delayed(SWEEP_TICK, Message::SweepTick)
@@ -138,7 +139,7 @@ impl App {
     /// Auto-scroll step: sweeps one row further (more the farther the mouse
     /// is past the edge) and keeps the cursor in view.
     pub(in crate::app) fn sweep_tick(&mut self) -> Task<Message> {
-        let Some(sweep) = self.sweep.as_mut() else { return Task::none() };
+        let Some(sweep) = self.ws.sweep.as_mut() else { return Task::none() };
         sweep.ticking = false;
         let (side, edge) = (sweep.side, sweep.edge);
         if edge == 0.0 {
@@ -155,13 +156,13 @@ impl App {
     }
 
     pub(in crate::app) fn finish_drag(&mut self, right: bool) -> Task<Message> {
-        if self.drag.as_ref().is_none_or(|d| d.right != right) {
+        if self.ws.drag.as_ref().is_none_or(|d| d.right != right) {
             return Task::none();
         }
-        let Some(drag) = self.drag.take() else { return Task::none() };
+        let Some(drag) = self.ws.drag.take() else { return Task::none() };
         // Before `hover` is cleared: it names the folder row under the mouse.
         let target = self.drop_target(&drag);
-        self.hover = None;
+        self.ws.hover = None;
         if !drag.active {
             if drag.collapse {
                 let panel = self.panel_mut(drag.side);
@@ -192,13 +193,13 @@ impl App {
             let (folder, items) = self.shell_items(drag.side, drag.sources.clone());
             return self.right_drop(RightDrop { side: drag.side, sources: drag.sources, folder, items, target });
         }
-        self.open_transfer(self.modifiers.shift(), drag.sources, &target)
+        self.open_transfer(self.ws.modifiers.shift(), drag.sources, &target)
     }
 
     /// Right-button drop: our own small menu (Copy here / Move here / More
     /// options / Cancel). Copy and Move use the app's transfer dialog and job.
     pub(in crate::app) fn right_drop(&self, drop: RightDrop) -> Task<Message> {
-        window::run(self.main_window, |handle| rc_platform::drop_choice(native_handle(handle)))
+        window::run(self.ws.id, |handle| rc_platform::drop_choice(native_handle(handle)))
             .map(move |choice| Message::RightDropPicked(Box::new(drop.clone()), choice))
     }
 
@@ -206,7 +207,7 @@ impl App {
     /// folder. `(folder, items)` is the drop's data object: from inside our
     /// window `shell_items` picks it; an outside drop hands over its own.
     pub(in crate::app) fn drop_menu(&self, side: usize, folder: PathBuf, items: Vec<PathBuf>, target: PathBuf) -> Task<Message> {
-        window::run(self.main_window, move |handle| {
+        window::run(self.ws.id, move |handle| {
             rc_platform::drop_menu(native_handle(handle), &folder, &items, &target)
         })
             .map(move |result| Message::DropMenuDone(side, result))
@@ -216,7 +217,7 @@ impl App {
     /// clipboard. Files in archives are copied as their temp copies; they
     /// (and files on servers) can't be cut.
     pub(in crate::app) fn clip_files(&mut self, cut: bool) -> Task<Message> {
-        let side = self.active;
+        let side = self.ws.active;
         let mut items = self.target_paths(side);
         if items.is_empty() {
             return Task::none();
@@ -232,7 +233,7 @@ impl App {
             }
         }
         let n = items.len();
-        window::run(self.main_window, move |handle| {
+        window::run(self.ws.id, move |handle| {
             rc_platform::set_clipboard_files(native_handle(handle), &items, cut)
         })
             .map(move |result| Message::ClipboardSet(result.map(|()| n), cut))
@@ -241,7 +242,7 @@ impl App {
     /// Ctrl+V: copies (or, if they were cut, moves) the files on the system
     /// clipboard into the active panel, through the usual transfer dialog.
     pub(in crate::app) fn paste_files(&mut self) -> Task<Message> {
-        let target = self.panel(self.active).path.clone();
+        let target = self.panel(self.ws.active).path.clone();
         let Some((sources, cut)) = rc_platform::clipboard_files() else {
             if !rc_platform::clipboard_has_virtual_files() {
                 self.info("No files on the clipboard");
@@ -264,11 +265,11 @@ impl App {
     /// Explorer, Outlook attachments, a remote desktop): copied into the
     /// folder of the panel they were dropped on, like Ctrl+V pastes them.
     pub(in crate::app) fn virtual_drop(&mut self, drop: rc_platform::VirtualDrop) -> Task<Message> {
-        self.status = None;
+        self.ws.status = None;
         // The source app is still in front (see `DropPosition`).
-        let focus = window::gain_focus(self.main_window);
+        let focus = window::gain_focus(self.ws.id);
         let position = drop.position;
-        let on_term = matches!(self.screen, Some(Screen::Term(_)))
+        let on_term = matches!(self.ws.screen, Some(Screen::Term(_)))
             || self.drop_bottom().is_some_and(|bottom| position.is_some_and(|(_, y)| y < bottom));
         let on_tree = position.is_some_and(|(x, _)| self.tree_visible() && x < self.panels_x());
         if on_term || on_tree {
@@ -276,7 +277,7 @@ impl App {
             self.info("These files can only be dropped onto a panel");
             return focus;
         }
-        let side = position.map(|(x, _)| usize::from(x >= self.split_x())).unwrap_or(self.active);
+        let side = position.map(|(x, _)| usize::from(x >= self.split_x())).unwrap_or(self.ws.active);
         self.focus_panel(side);
         let target = self.panel(side).path.clone();
         if vfs::in_archive(&target) || vfs::is_net_listing(&target) || !target.is_dir() {
@@ -289,7 +290,7 @@ impl App {
     }
 
     fn drag_out(&self, side: usize, folder: PathBuf, items: Vec<PathBuf>) -> Task<Message> {
-        window::run(self.main_window, move |handle| {
+        window::run(self.ws.id, move |handle| {
             rc_platform::drag_out(native_handle(handle), &folder, &items)
         })
             .map(move |result| Message::DragOutDone(side, result))
@@ -298,30 +299,30 @@ impl App {
     /// Side the mouse is over (0 = left, 1 = right; left also over the
     /// hotlist tree, see `tree_under_mouse`).
     pub(in crate::app) fn side_under_mouse(&self) -> usize {
-        usize::from(self.mouse.x >= self.split_x())
+        usize::from(self.ws.mouse.x >= self.split_x())
     }
 
     /// The mouse is over the hotlist tree (or its divider).
     pub(super) fn tree_under_mouse(&self) -> bool {
-        self.tree_visible() && self.mouse.x < self.panels_x()
+        self.tree_visible() && self.ws.mouse.x < self.panels_x()
     }
 
     /// Panel `side` has the keyboard focus (not the hotlist tree).
     pub(super) fn panel_focused(&self, side: usize) -> bool {
-        side == self.active && !self.tree_focused()
+        side == self.ws.active && !self.tree_focused()
     }
 
     /// Gives panel `side` the focus (taking it from the hotlist tree).
     pub(super) fn focus_panel(&mut self, side: usize) {
-        self.active = if self.left_hidden() { 1 } else { side };
-        self.tree.focused = false;
+        self.ws.active = if self.left_hidden() { 1 } else { side };
+        self.ws.tree.focused = false;
     }
 
     /// Tab: the other panel, or with the hotlist tree shown the next of
     /// tree, left, right (Shift+Tab: backwards).
     pub(in crate::app) fn switch_focus(&mut self) {
         if !self.tree_visible() {
-            self.focus_panel(1 - self.active);
+            self.focus_panel(1 - self.ws.active);
             return;
         }
         if self.left_hidden() {
@@ -329,15 +330,15 @@ impl App {
             if self.tree_focused() {
                 self.focus_panel(1);
             } else {
-                self.tree.focused = true;
+                self.ws.tree.focused = true;
             }
             return;
         }
         // 0 = tree, 1 = left, 2 = right.
-        let at = if self.tree_focused() { 0 } else { self.active + 1 };
-        let step = if self.modifiers.shift() { 2 } else { 1 };
+        let at = if self.tree_focused() { 0 } else { self.ws.active + 1 };
+        let step = if self.ws.modifiers.shift() { 2 } else { 1 };
         match (at + step) % 3 {
-            0 => self.tree.focused = true,
+            0 => self.ws.tree.focused = true,
             n => self.focus_panel(n - 1),
         }
     }
@@ -351,7 +352,7 @@ impl App {
         }
         let side = self.side_under_mouse();
         let panel = self.panel(side);
-        if let Some((hover_side, index)) = self.hover {
+        if let Some((hover_side, index)) = self.ws.hover {
             if hover_side == side {
                 if let Some(entry) = panel.entries.get(index) {
                     if entry.is_dir() && !drag.sources.contains(&entry.path) {
@@ -434,15 +435,15 @@ impl App {
         };
         let script_path = script.and(items.first().cloned());
         // Items in archives: the menu acts on temp copies.
-        self.focus_new = None;
+        self.ws.focus_new = None;
         let in_archive = items.iter().any(|p| vfs::is_virtual(p));
         let Some((folder, items)) = self.shell_items_extracted(side, items) else { return Task::none() };
-        let extended = self.modifiers.shift();
+        let extended = self.ws.modifiers.shift();
         let before = if in_archive { Default::default() } else { entry_names(&folder) };
         // (Items from an archive are temp copies: nothing to follow there.)
         let snap = (!in_archive).then(|| MenuSnap { background, folder: folder.clone(), before: before.clone() });
 
-        window::run(self.main_window, move |handle| {
+        window::run(self.ws.id, move |handle| {
             let result =
                 rc_platform::show_context_menu(native_handle(handle), &folder, &items, extended, script);
             // What the menu created at once (New > Folder, New > Text
@@ -470,9 +471,9 @@ impl App {
         const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
         let folder = PathBuf::from(THIS_PC);
         let items = vec![PathBuf::from(drive)];
-        let extended = self.modifiers.shift();
+        let extended = self.ws.modifiers.shift();
 
-        window::run(self.main_window, move |handle| {
+        window::run(self.ws.id, move |handle| {
             rc_platform::show_context_menu(native_handle(handle), &folder, &items, extended, None)
         })
             .map(move |result| Message::ContextDone(side, result, None, None))

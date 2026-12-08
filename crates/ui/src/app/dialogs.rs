@@ -20,30 +20,30 @@ impl App {
         if !input.ends_with(['/', '\\']) {
             input.push(sep);
         }
-        let base = self.panel(self.active).path.clone();
+        let base = self.panel(self.ws.active).path.clone();
         self.open_dialog(Dialog::Transfer { is_move, sources, base, input })
     }
 
     pub(in crate::app) fn open_dialog(&mut self, dialog: Dialog) -> Task<Message> {
         self.leave_edits();
-        self.dialog = Some(dialog);
-        self.dialog_focus = None;
+        self.ws.dialog = Some(dialog);
+        self.ws.dialog_focus = None;
         Task::batch([iced::widget::operation::focus(dialog_input_id()), iced::widget::operation::select_all(dialog_input_id())])
     }
 
     /// Enter: the focused button (Cancel or the default one).
     pub(in crate::app) fn dialog_enter(&mut self) -> Task<Message> {
-        if self.dialog_focus == Some(0) {
-            self.dialog = None;
-            self.dialog_focus = None;
+        if self.ws.dialog_focus == Some(0) {
+            self.ws.dialog = None;
+            self.ws.dialog_focus = None;
             return Task::none();
         }
         self.submit_dialog()
     }
 
     pub(in crate::app) fn submit_dialog(&mut self) -> Task<Message> {
-        self.dialog_focus = None;
-        let Some(dialog) = self.dialog.take() else { return Task::none() };
+        self.ws.dialog_focus = None;
+        let Some(dialog) = self.ws.dialog.take() else { return Task::none() };
         match dialog {
             Dialog::Transfer { is_move, sources, base, input } => {
                 let target = resolve_typed_path(input.trim(), &base);
@@ -70,24 +70,24 @@ impl App {
                 if name.is_empty() {
                     return Task::none();
                 }
-                let dir = self.panel(self.active).path.clone();
+                let dir = self.panel(self.ws.active).path.clone();
                 if vfs::in_archive(&dir) {
                     let first = Path::new(name).components().next().map(|c| c.as_os_str().to_string_lossy().into_owned());
                     let task = self.start_job(Job::MakeDir(dir.join(name)), format!("Creating folder {name}"));
                     if let (Some(job), Some(first)) = (self.jobs.last_mut(), first) {
-                        job.focus = Some((self.active, first));
+                        job.focus = Some((self.ws.active, first));
                     }
                     return task;
                 }
                 let made = rc_core::undo::missing_dirs(&dir.join(name));
-                let panel = self.panel_mut(self.active);
+                let panel = self.panel_mut(self.ws.active);
                 let result = std::fs::create_dir_all(panel.path.join(name)).and_then(|_| panel.reload());
                 if result.is_ok() {
                     self.push_undo(rc_core::undo::UndoStep::made_dirs(made));
                 }
                 let path = dir.join(name);
                 self.offer_elevation_for(&result, Job::MakeDir(path.clone()), &path);
-                let panel = self.panel_mut(self.active);
+                let panel = self.panel_mut(self.ws.active);
                 // Focus the first component of what was created ("a\b" → "a").
                 if let Some(first) = Path::new(name).components().next() {
                     panel.focus(&first.as_os_str().to_string_lossy());
@@ -100,7 +100,7 @@ impl App {
                 if name.is_empty() {
                     return Task::none();
                 }
-                let path = self.panel(self.active).path.join(name);
+                let path = self.panel(self.ws.active).path.join(name);
                 if vfs::in_archive(&path) {
                     return self.new_in_archive(path, name);
                 }
@@ -115,7 +115,7 @@ impl App {
                         return Task::none();
                     }
                     self.push_undo(rc_core::undo::UndoStep::new_file(path.clone()));
-                    let panel = self.panel_mut(self.active);
+                    let panel = self.panel_mut(self.ws.active);
                     let _ = panel.reload();
                     if let Some(first) = Path::new(name).components().next() {
                         panel.focus(&first.as_os_str().to_string_lossy());
@@ -143,7 +143,7 @@ impl App {
                 }
                 Ok(false) => {
                     self.error("Wrong password");
-                    self.dialog = Some(Dialog::Password { archive, input: String::new(), retry });
+                    self.ws.dialog = Some(Dialog::Password { archive, input: String::new(), retry });
                     return iced::widget::operation::focus(dialog_input_id());
                 }
                 Err(e) => self.error(format!("Can't open the archive: {e}")),
@@ -160,13 +160,13 @@ impl App {
             }
             Dialog::Hotlist(menu) => {
                 let selected = menu.selected;
-                self.dialog = Some(Dialog::Hotlist(menu));
+                self.ws.dialog = Some(Dialog::Hotlist(menu));
                 return self.hotlist_pick(selected);
             }
             Dialog::History { selected } => return self.history_pick(selected),
             Dialog::Palette(palette) => {
                 let selected = palette.selected;
-                self.dialog = Some(Dialog::Palette(palette));
+                self.ws.dialog = Some(Dialog::Palette(palette));
                 return self.palette_pick(selected);
             }
             Dialog::RemoveGroup { path, .. } => self.tree_remove_now(&path),
@@ -180,15 +180,15 @@ impl App {
                     self.save_session();
                 }
                 if let Some((at, selected)) = back {
-                    self.dialog = Some(Dialog::Hotlist(hotlist::HotlistMenu { at, selected, ..Default::default() }));
+                    self.ws.dialog = Some(Dialog::Hotlist(hotlist::HotlistMenu { at, selected, ..Default::default() }));
                 }
             }
             // Its buttons send their own messages.
-            Dialog::Update(d) => self.dialog = Some(Dialog::Update(d)),
-            Dialog::Checksum(d) => self.dialog = Some(Dialog::Checksum(d)),
-            Dialog::Attrib(d) => self.dialog = Some(Dialog::Attrib(d)),
-            Dialog::ShareLogin(d) => self.dialog = Some(Dialog::ShareLogin(d)),
-            Dialog::Pack(d) => self.dialog = Some(Dialog::Pack(d)),
+            Dialog::Update(d) => self.ws.dialog = Some(Dialog::Update(d)),
+            Dialog::Checksum(d) => self.ws.dialog = Some(Dialog::Checksum(d)),
+            Dialog::Attrib(d) => self.ws.dialog = Some(Dialog::Attrib(d)),
+            Dialog::ShareLogin(d) => self.ws.dialog = Some(Dialog::ShareLogin(d)),
+            Dialog::Pack(d) => self.ws.dialog = Some(Dialog::Pack(d)),
             Dialog::Compare { opts } => {
                 let changed = self.compare_opts != opts;
                 self.compare_opts = opts;

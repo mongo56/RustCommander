@@ -99,7 +99,7 @@ fn password_note(d: &PackDialog) -> Option<&'static str> {
 
 impl App {
     fn pack_dialog(&mut self) -> Option<&mut PackDialog> {
-        match &mut self.dialog {
+        match &mut self.ws.dialog {
             Some(Dialog::Pack(d)) => Some(d),
             _ => None,
         }
@@ -108,7 +108,7 @@ impl App {
     /// Alt+F5: asks for the name of an archive to pack the selection into,
     /// in the other panel's folder.
     pub(super) fn open_pack(&mut self) -> Task<Message> {
-        let sources = self.target_paths(self.active);
+        let sources = self.target_paths(self.ws.active);
         if sources.is_empty() {
             return Task::none();
         }
@@ -116,15 +116,15 @@ impl App {
             self.info("Can't pack files inside archives or on servers: copy them out first");
             return Task::none();
         }
-        let target = self.panel(1 - self.active).path.clone();
-        let folder = if vfs::in_archive(&target) { self.panel(self.active).path.clone() } else { target };
+        let target = self.panel(1 - self.ws.active).path.clone();
+        let folder = if vfs::in_archive(&target) { self.panel(self.ws.active).path.clone() } else { target };
         let stem = match &sources[..] {
             [one] if one.is_dir() => one.file_name().map(|n| n.to_string_lossy().into_owned()),
             [one] => one.file_stem().map(|n| n.to_string_lossy().into_owned()),
-            _ => self.panel(self.active).path.file_name().map(|n| n.to_string_lossy().into_owned()),
+            _ => self.panel(self.ws.active).path.file_name().map(|n| n.to_string_lossy().into_owned()),
         };
         let input = folder.join(format!("{}.zip", stem.unwrap_or_else(|| "archive".into()))).display().to_string();
-        let base = self.panel(self.active).path.clone();
+        let base = self.panel(self.ws.active).path.clone();
         let d = PackDialog { sources, base, input, password: String::new(), confirm: String::new(), focus: Control::Name };
         self.open_dialog(Dialog::Pack(Box::new(d)))
     }
@@ -136,8 +136,8 @@ impl App {
             PackMsg::Password(s) => (d.password, d.focus) = (s, Control::Password),
             PackMsg::Confirm(s) => (d.confirm, d.focus) = (s, Control::Confirm),
             PackMsg::Cancel => {
-                self.dialog = None;
-                self.dialog_focus = None;
+                self.ws.dialog = None;
+                self.ws.dialog_focus = None;
             }
             PackMsg::Ok => return self.pack_ok(),
         }
@@ -163,12 +163,12 @@ impl App {
             self.error(msg);
             return focus_task(at);
         }
-        let Some(Dialog::Pack(d)) = self.dialog.take() else { return Task::none() };
-        self.dialog_focus = None;
+        let Some(Dialog::Pack(d)) = self.ws.dialog.take() else { return Task::none() };
+        self.ws.dialog_focus = None;
         let PackDialog { sources, password, .. } = *d;
         let password = (!password.is_empty()).then_some(Secret(password));
         let title = format!("Packing {} → {}", describe(&sources), archive.display());
-        let other = 1 - self.active;
+        let other = 1 - self.ws.active;
         let focus = (archive.parent() == Some(self.panel(other).path.as_path()))
             .then(|| (other, archive.file_name().unwrap_or_default().to_string_lossy().into_owned()));
         let task = self.start_job(Job::Pack { sources, archive, password }, title);

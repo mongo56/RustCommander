@@ -155,7 +155,7 @@ impl App {
         let task = self.start_job(job, format!("Creating {name}"));
         let job = self.jobs.last_mut().expect("job just started");
         job.source_side = None;
-        job.focus = first.map(|f| (self.active, f));
+        job.focus = first.map(|f| (self.ws.active, f));
         self.archive_edits.creating.push((job.id, entry, stage));
         task
     }
@@ -232,7 +232,7 @@ impl App {
     /// the finished ones.
     fn archive_edit_check(&mut self) -> Task<Message> {
         let open: Vec<PathBuf> = self
-            .sides
+            .ws.sides
             .iter()
             .flat_map(|s| s.tabs.iter())
             .filter_map(|t| vfs::split_archive(&t.path).map(|(file, _)| file))
@@ -273,7 +273,7 @@ impl App {
             let gone = state.is_none() || !open.iter().any(|a| ops::same_path(a, &edit.archive));
             if (edit.closed && !edit.failed) || gone {
                 let edit = self.archive_edits.edits.remove(i);
-                if self.status.is_none() {
+                if self.ws.status.is_none() {
                     let why = match edit.closed {
                         true => "the editor was closed",
                         false => "the archive isn't open any more",

@@ -212,7 +212,7 @@ fn summary_text(s: &Summary) -> String {
 
 impl App {
     pub(super) fn open_find(&mut self) -> Task<Message> {
-        let side = self.active;
+        let side = self.ws.active;
         self.leave_edits();
         let panel = self.panel(side);
         // A folder in an archive is searched through the archive.
@@ -249,25 +249,25 @@ impl App {
         find.side = side;
         find.root = root;
         find.query.hidden = hidden;
-        self.screen = Some(Screen::Find(Box::new(find)));
+        self.ws.screen = Some(Screen::Find(Box::new(find)));
         Task::batch([operation::focus(name_input_id()), operation::select_all(name_input_id())])
     }
 
     /// Closes the tool (stopping its search), keeping it for the next open.
     fn close_find(&mut self) {
-        if let Some(mut f) = self.screen.take_find() {
+        if let Some(mut f) = self.ws.screen.take_find() {
             f.stop();
             self.find_last = Some(f);
         }
     }
 
     fn find_rows(&self) -> usize {
-        ((self.window_height - FIND_CHROME_H) / ROW_H).floor().max(1.0) as usize
+        ((self.ws.window_height - FIND_CHROME_H) / ROW_H).floor().max(1.0) as usize
     }
 
     fn find_move(&mut self, delta: isize) {
         let rows = self.find_rows();
-        let Some(f) = self.screen.find_mut() else { return };
+        let Some(f) = self.ws.screen.find_mut() else { return };
         let max = f.len().saturating_sub(1);
         f.cursor = f.cursor.saturating_add_signed(delta).min(max);
         f.top = visible_start(f.top, f.cursor, rows, f.len());
@@ -276,9 +276,10 @@ impl App {
     fn start_find(&mut self) -> Task<Message> {
         self.next_listing += 1;
         let seq = self.next_listing;
-        let Some(f) = self.screen.find_mut() else { return Task::none() };
+        let ws = &mut *self.ws;
+        let Some(f) = ws.screen.find_mut() else { return Task::none() };
         f.stop();
-        let root = resolve_typed_path(f.root.trim(), &self.sides[f.side].tabs[self.sides[f.side].current].path);
+        let root = resolve_typed_path(f.root.trim(), &ws.sides[f.side].tabs[ws.sides[f.side].current].path);
         if f.dups && rc_core::vfs::in_archive(&root) {
             f.error = Some("Finding duplicates works on local folders only".into());
             return Task::none();
@@ -333,7 +334,7 @@ impl App {
 
     /// Shows the hit under the cursor in its folder, in the tool's panel.
     fn find_go_to(&mut self) -> Task<Message> {
-        let Some(f) = self.screen.find() else { return Task::none() };
+        let Some(f) = self.ws.screen.find() else { return Task::none() };
         let Some(hit) = f.current() else { return Task::none() };
         let Some(folder) = hit.path.parent().map(Path::to_path_buf) else { return Task::none() };
         let focus = hit.path.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -345,7 +346,7 @@ impl App {
 
     /// Puts all hits into the tool's panel (TC's "feed to listbox").
     fn find_feed(&mut self) -> Task<Message> {
-        let Some(f) = self.screen.find_mut() else { return Task::none() };
+        let Some(f) = self.ws.screen.find_mut() else { return Task::none() };
         let Some((root, label)) = f.searched.clone().filter(|_| !f.results.is_empty()) else {
             f.error = Some("Nothing to feed to the panel".into());
             return Task::none();
@@ -357,7 +358,7 @@ impl App {
         let label = if f.dup_view { format!("Duplicates of {label}") } else { label };
         self.close_find();
         self.focus_panel(side);
-        self.nav[side] = None;
+        self.ws.nav[side] = None;
         let rows = self.panel_rows(side);
         let panel = self.panel_mut(side);
         // The cursor goes to the hit that was under it in the list.
@@ -375,7 +376,7 @@ impl App {
     }
 
     pub(super) fn find_update(&mut self, msg: FindMsg) -> Task<Message> {
-        let Some(f) = self.screen.find_mut() else { return Task::none() };
+        let Some(f) = self.ws.screen.find_mut() else { return Task::none() };
         match msg {
             FindMsg::Input(field, value) => match field {
                 Field::Root => f.root = value,
@@ -486,7 +487,7 @@ impl App {
         mods: keyboard::Modifiers,
         captured: bool,
     ) -> Task<Message> {
-        let Some(f) = self.screen.find() else { return Task::none() };
+        let Some(f) = self.ws.screen.find() else { return Task::none() };
         let page = self.find_rows().saturating_sub(1).max(1) as isize;
         let msg = match named {
             Some(Named::Escape) if f.running.is_some() => FindMsg::Stop,
@@ -815,7 +816,7 @@ impl App {
             if !note.is_empty() {
                 left = left.push(text(note).size(12).color(color).wrapping(Wrapping::None));
             }
-            left.push(theme::key_hints_row(hints, self.window_width - reserved - note_w - 30.0)).into()
+            left.push(theme::key_hints_row(hints, self.ws.window_width - reserved - note_w - 30.0)).into()
         };
         let footer = container(
             row![

@@ -1,4 +1,4 @@
-//! The full-window tool that covers the panels (`App::screen`): only one is
+//! The full-window tool that covers the panels (`Workspace::screen`): only one is
 //! open at a time. `on_key` and `view` dispatch on it with one `match`.
 //!
 //! Every tool is opened from the panels (a command reached through the
@@ -26,7 +26,7 @@ pub(super) enum Screen {
     Term(u64),
 }
 
-/// Typed access to the open tool, on the `App::screen` field itself (not on
+/// Typed access to the open tool, on the `Workspace::screen` field itself (not on
 /// `App`), so a borrow of the tool doesn't lock the rest of `App`:
 /// `let Some(v) = self.screen.viewer_mut() else { .. }; .. self.sides ..`.
 pub(super) trait ScreenSlot {
@@ -190,16 +190,16 @@ impl App {
     /// The status line stands for an operation still running (branch listing, comparing, or a message with "…"
     /// such as "Extracting x…"), so it doesn't time out yet. It has no cursor: commands clear it (`App::run`).
     fn status_pending(&self) -> bool {
-        self.branching.is_some()
-            || self.comparing.is_some()
-            || self.status.as_ref().is_some_and(|(m, _)| m.contains('…'))
+        self.ws.branching.is_some()
+            || self.ws.comparing.is_some()
+            || self.ws.status.as_ref().is_some_and(|(m, _)| m.contains('…'))
     }
 
     /// Taken before every message: the open tool's note, cursor and pending state, and the status line.
     pub(super) fn note_mark(&mut self) -> NoteMarks {
         let pending = self.status_pending();
-        let status = NoteMark { screen: None, note: self.status.clone(), cursor: (0, 0), pending };
-        let tool = self.screen.as_mut().and_then(|screen| {
+        let status = NoteMark { screen: None, note: self.ws.status.clone(), cursor: (0, 0), pending };
+        let tool = self.ws.screen.as_mut().and_then(|screen| {
             let kind = discriminant(&*screen);
             let s = screen.note_state()?;
             Some(NoteMark { screen: Some(kind), note: s.note.clone(), cursor: s.cursor, pending: s.pending })
@@ -211,14 +211,14 @@ impl App {
     /// moved.
     pub(super) fn note_after(&mut self, marks: NoteMarks, task: Task<Message>) -> Task<Message> {
         let pending = self.status_pending();
-        let task = match note_step(Some(&marks.status), self.status.as_ref(), (0, 0), pending) {
+        let task = match note_step(Some(&marks.status), self.ws.status.as_ref(), (0, 0), pending) {
             NoteStep::Expire(secs) => {
-                self.status_gen = self.status_gen.wrapping_add(1);
-                Task::batch([task, delayed(Duration::from_secs(secs), Message::StatusExpired(self.status_gen))])
+                self.ws.status_gen = self.ws.status_gen.wrapping_add(1);
+                Task::batch([task, delayed(Duration::from_secs(secs), Message::StatusExpired(self.ws.status_gen))])
             }
             NoteStep::Keep | NoteStep::Clear => task,
         };
-        let Some(screen) = self.screen.as_mut() else { return task };
+        let Some(screen) = self.ws.screen.as_mut() else { return task };
         let kind = discriminant(&*screen);
         let Some(s) = screen.note_state() else { return task };
         // Another tool was open before: its note counts as no note.
@@ -230,18 +230,18 @@ impl App {
                 task
             }
             NoteStep::Expire(secs) => {
-                self.note_gen = self.note_gen.wrapping_add(1);
-                Task::batch([task, delayed(Duration::from_secs(secs), Message::NoteExpired(self.note_gen))])
+                self.ws.note_gen = self.ws.note_gen.wrapping_add(1);
+                Task::batch([task, delayed(Duration::from_secs(secs), Message::NoteExpired(self.ws.note_gen))])
             }
         }
     }
 
     /// The timer of note `gen` ran out: clears it if it is still the latest and nothing waits for it.
     pub(super) fn note_expired(&mut self, gen: u32) {
-        if gen != self.note_gen {
+        if gen != self.ws.note_gen {
             return;
         }
-        if let Some(s) = self.screen.as_mut().and_then(Screen::note_state) {
+        if let Some(s) = self.ws.screen.as_mut().and_then(Screen::note_state) {
             if !s.pending {
                 *s.note = None;
             }
@@ -251,8 +251,8 @@ impl App {
     /// The timer of status `gen` ran out: clears the status line if it is still the latest status and no
     /// operation waits on it.
     pub(super) fn status_expired(&mut self, gen: u32) {
-        if gen == self.status_gen && !self.status_pending() {
-            self.status = None;
+        if gen == self.ws.status_gen && !self.status_pending() {
+            self.ws.status = None;
         }
     }
 }

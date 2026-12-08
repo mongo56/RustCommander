@@ -27,7 +27,7 @@ impl App {
     /// The folder a split or join writes into: the other panel's, if it is a
     /// plain local folder (else says why not).
     fn split_target(&mut self) -> Option<PathBuf> {
-        let target = self.panel(1 - self.active).path.clone();
+        let target = self.panel(1 - self.ws.active).path.clone();
         if vfs::is_virtual(&target) {
             self.info("The other panel must show a local folder (not an archive or a server) to write into");
             return None;
@@ -37,7 +37,7 @@ impl App {
 
     /// `cm_SplitFile`: asks for the part size.
     pub(super) fn open_split(&mut self) -> Task<Message> {
-        let panel = self.panel(self.active);
+        let panel = self.panel(self.ws.active);
         if vfs::is_virtual(&panel.path) {
             self.info("Can only split local files, not ones in an archive or on a server");
             return Task::none();
@@ -58,7 +58,7 @@ impl App {
             Ok(p) => p,
             Err(e) => {
                 self.error(e);
-                self.dialog = Some(again(src, target, input));
+                self.ws.dialog = Some(again(src, target, input));
                 return Task::none();
             }
         };
@@ -67,18 +67,18 @@ impl App {
                 "The file is not larger than the part size ({}): nothing to split",
                 rc_core::format::size(part_size)
             ));
-            self.dialog = Some(again(src, target, input));
+            self.ws.dialog = Some(again(src, target, input));
             return Task::none();
         }
         let parts = sp::part_count(size, part_size);
         if parts > 100_000 {
             self.error(format!("That would make {parts} parts: use a larger part size"));
-            self.dialog = Some(again(src, target, input));
+            self.ws.dialog = Some(again(src, target, input));
             return Task::none();
         }
         let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let title = format!("Splitting {name} into {parts} parts of {}", rc_core::format::size(part_size));
-        let focus = Some((1 - self.active, sp::part_name(&name, 1, 0)));
+        let focus = Some((1 - self.ws.active, sp::part_name(&name, 1, 0)));
         let task = self.start_job(Job::Split { src, target, part_size }, title);
         if let Some(job) = self.jobs.last_mut() {
             job.focus = focus;
@@ -88,7 +88,7 @@ impl App {
 
     /// `cm_CombineFiles`: joins the parts starting at the file under the cursor.
     pub(super) fn combine_files(&mut self) -> Task<Message> {
-        let panel = self.panel(self.active);
+        let panel = self.panel(self.ws.active);
         if vfs::is_virtual(&panel.path) {
             self.info("Can only join local files, not ones in an archive or on a server");
             return Task::none();
@@ -104,7 +104,7 @@ impl App {
         let (first, base) = (entry.path.clone(), base.to_string());
         let Some(target) = self.split_target() else { return Task::none() };
         let title = format!("Joining {base}");
-        let focus = Some((1 - self.active, base));
+        let focus = Some((1 - self.ws.active, base));
         let task = self.start_job(Job::Combine { first, target }, title);
         if let Some(job) = self.jobs.last_mut() {
             job.focus = focus;

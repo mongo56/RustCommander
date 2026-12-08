@@ -124,15 +124,15 @@ impl App {
         if let Some(w) = &self.term_win {
             return Some(w.term);
         }
-        match &self.screen {
+        match &self.ws.screen {
             Some(Screen::Term(id)) => Some(*id),
-            _ => self.term_drop,
+            _ => self.ws.term_drop,
         }
     }
 
     /// The drop-down's terminal when it has the keys.
     pub(in crate::app) fn drop_keys_term(&self) -> Option<u64> {
-        self.term_drop.filter(|_| self.term_drop_keys && self.screen.is_none() && !self.drop_closing())
+        self.ws.term_drop.filter(|_| self.ws.term_drop_keys && self.ws.screen.is_none() && !self.drop_closing())
     }
 
     /// The terminal that gets the keys: the whole-window one, or the
@@ -141,7 +141,7 @@ impl App {
         if let Some(w) = &self.term_win {
             return Some(w.term);
         }
-        match &self.screen {
+        match &self.ws.screen {
             Some(Screen::Term(id)) => Some(*id),
             _ => self.drop_keys_term(),
         }
@@ -149,7 +149,7 @@ impl App {
 
     /// The drop-down is sliding up.
     pub(in crate::app) fn drop_closing(&self) -> bool {
-        matches!(self.term_slide, Some((_, false)))
+        matches!(self.ws.term_slide, Some((_, false)))
     }
 
     /// `DropTerminal`: slides the terminal down over the panels (the one
@@ -166,21 +166,21 @@ impl App {
             self.show_term(w.term);
             return Task::none();
         }
-        match self.screen {
+        match self.ws.screen {
             Some(Screen::Term(id)) => {
-                self.screen = None;
+                self.ws.screen = None;
                 self.show_drop(id, false);
                 return Task::none();
             }
             None => {}
             _ => return Task::none(),
         }
-        if self.term_drop.is_some() && !self.drop_closing() {
+        if self.ws.term_drop.is_some() && !self.drop_closing() {
             self.hide_drop();
             return Task::none();
         }
         let last = self
-            .term_drop
+            .ws.term_drop
             .or(self.term_last)
             .filter(|&id| self.term(id).is_some())
             .or(self.terms.first().map(|t| t.id));
@@ -204,19 +204,19 @@ impl App {
         if !self.focus_term(id) {
             return;
         }
-        if self.screen.term().is_some() {
-            self.screen = None;
+        if self.ws.screen.term().is_some() {
+            self.ws.screen = None;
         }
         let now = Instant::now();
-        self.term_slide = match self.term_slide {
+        self.ws.term_slide = match self.ws.term_slide {
             // Sliding up: back down from where it is.
             Some((start, false)) => Some((reversed_start(start, now), true)),
             Some(opening) => Some(opening),
-            None if self.term_drop.is_none() && slide && self.slides() => Some((now, true)),
+            None if self.ws.term_drop.is_none() && slide && self.slides() => Some((now, true)),
             None => None,
         };
-        self.term_drop = Some(id);
-        self.term_drop_keys = true;
+        self.ws.term_drop = Some(id);
+        self.ws.term_drop_keys = true;
         self.sync_term_visible();
     }
 
@@ -228,15 +228,15 @@ impl App {
 
     /// Slides the drop-down up (the terminal keeps running); the panels get the keys.
     pub(in crate::app) fn hide_drop(&mut self) {
-        if self.term_drop.is_none() {
+        if self.ws.term_drop.is_none() {
             return;
         }
-        self.term_drop_keys = false;
+        self.ws.term_drop_keys = false;
         let now = Instant::now();
-        match self.term_slide {
+        match self.ws.term_slide {
             Some((_, false)) => {}
-            Some((start, true)) => self.term_slide = Some((reversed_start(start, now), false)),
-            None if self.slides() && self.screen.is_none() => self.term_slide = Some((now, false)),
+            Some((start, true)) => self.ws.term_slide = Some((reversed_start(start, now), false)),
+            None if self.slides() && self.ws.screen.is_none() => self.ws.term_slide = Some((now, false)),
             None => self.finish_hide_drop(),
         }
         self.sync_term_visible();
@@ -244,17 +244,17 @@ impl App {
 
     /// The drop-down is up: its terminals are hidden.
     fn finish_hide_drop(&mut self) {
-        self.term_drop = None;
-        self.term_slide = None;
-        self.term_drop_drag = false;
+        self.ws.term_drop = None;
+        self.ws.term_slide = None;
+        self.ws.term_drop_drag = false;
         self.sync_term_visible();
     }
 
     /// A frame of a slide: ends it once its time is up.
     pub(in crate::app) fn slide_tick(&mut self) {
-        let Some((start, opening)) = self.term_slide else { return };
+        let Some((start, opening)) = self.ws.term_slide else { return };
         if start.elapsed() >= SLIDE {
-            self.term_slide = None;
+            self.ws.term_slide = None;
             if !opening {
                 self.finish_hide_drop();
             }
@@ -263,38 +263,38 @@ impl App {
 
     /// A message per frame while the drop-down slides.
     pub(in crate::app) fn slide_ticks(&self) -> Option<Subscription<Message>> {
-        self.term_slide.map(|_| window::frames().map(|_| Message::Term(TermMsg::SlideTick)))
+        self.ws.term_slide.map(|_| window::frames().map(|_| Message::Term(TermMsg::SlideTick)))
     }
 
     /// A press in the drop-down (`on`) or the panels under it.
     pub(in crate::app) fn drop_focus(&mut self, on: bool) {
-        if self.term_drop.is_none() || self.screen.is_some() || self.drop_closing() || self.term_drop_keys == on {
+        if self.ws.term_drop.is_none() || self.ws.screen.is_some() || self.drop_closing() || self.ws.term_drop_keys == on {
             return;
         }
         if on {
             self.leave_edits();
         }
-        self.term_drop_keys = on;
+        self.ws.term_drop_keys = on;
         self.sync_term_focus();
     }
 
     /// The mouse moved to window y while maybe dragging the bottom edge.
     pub(in crate::app) fn term_drop_dragged(&mut self, y: f32) {
-        if self.term_drop_drag {
-            self.term_drop_h = clamp_h(y / self.window_height.max(1.0));
+        if self.ws.term_drop_drag {
+            self.term_drop_h = clamp_h(y / self.ws.window_height.max(1.0));
         }
     }
 
     /// Window y of the drop-down's bottom edge while it is shown over the
     /// panels (files dropped above it go to the terminal).
     pub(in crate::app) fn drop_bottom(&self) -> Option<f32> {
-        (self.term_drop.is_some() && self.screen.is_none() && !self.drop_closing())
-            .then(|| (self.window_height * self.term_drop_h).round())
+        (self.ws.term_drop.is_some() && self.ws.screen.is_none() && !self.drop_closing())
+            .then(|| (self.ws.window_height * self.term_drop_h).round())
     }
 
     /// The mouse is over the drop-down terminal (where it covers the panels).
     pub(in crate::app) fn mouse_over_drop(&self) -> bool {
-        self.drop_bottom().is_some_and(|bottom| self.mouse.y < bottom)
+        self.drop_bottom().is_some_and(|bottom| self.ws.mouse.y < bottom)
     }
 
     /// Files dragged from a panel onto the drop-down: their paths go to
@@ -306,7 +306,7 @@ impl App {
             return Task::none();
         }
         self.term_drop(sources);
-        if let Some(id) = self.term_drop {
+        if let Some(id) = self.ws.term_drop {
             self.show_drop(id, false);
         }
         Task::none()
@@ -314,10 +314,10 @@ impl App {
 
     /// The panels' screen with the drop-down over it (or above it), when it is down.
     pub(in crate::app) fn with_drop<'a>(&'a self, files: Element<'a, Message>) -> Element<'a, Message> {
-        let Some(id) = self.term_drop else { return files };
+        let Some(id) = self.ws.term_drop else { return files };
         let c = theme::c();
-        let full_h = (self.window_height * self.term_drop_h).round();
-        let shown = self.term_slide.map_or(1.0, |(start, opening)| slide_at(start.elapsed(), opening));
+        let full_h = (self.ws.window_height * self.term_drop_h).round();
+        let shown = self.ws.term_slide.map_or(1.0, |(start, opening)| slide_at(start.elapsed(), opening));
         let h = (full_h * shown).round().max(0.0);
         // The bottom edge: a grab strip with a line in the accent colour (border while the panels have the keys).
         let line = if self.drop_keys_term().is_some() { c.accent } else { c.border };
@@ -510,7 +510,7 @@ impl App {
     /// numbered, coloured when it wants attention (a click shows it in the
     /// drop-down); `None` without terminals.
     pub(in crate::app) fn term_badges(&self) -> Option<Element<'_, Message>> {
-        if self.term_tabs.is_empty() || (self.term_drop.is_some() && !self.drop_closing()) {
+        if self.term_tabs.is_empty() || (self.ws.term_drop.is_some() && !self.drop_closing()) {
             return None;
         }
         let c = theme::c();

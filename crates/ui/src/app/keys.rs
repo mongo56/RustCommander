@@ -35,7 +35,7 @@ impl App {
         ("Tab bar: click, middle-click", "Switch tab, close tab"),
     ];
 
-    /// A key for the open tool (`self.screen`): over the panels, or in a
+    /// A key for the open tool (`self.ws.screen`): over the panels, or in a
     /// tool's window of its own (`tool_window.rs`, with that tool swapped in).
     pub(in crate::app) fn screen_key(
         &mut self,
@@ -47,7 +47,7 @@ impl App {
         captured: bool,
     ) -> Task<Message> {
         let escape = named == Some(Named::Escape);
-        match self.screen {
+        match self.ws.screen {
             Some(Screen::Help(_)) => self.help_key(named, key, mods, text.as_deref()),
             Some(Screen::Settings(_)) => self.settings_key(named, key, physical, mods, text.as_deref(), captured),
             Some(Screen::MultiRename(_)) => self.multi_rename_key(named, key, mods, captured),
@@ -89,13 +89,13 @@ impl App {
         // comes before the `Focused` event); ignore it, and for Enter also its
         // auto-repeats until the key-up, so a terminal's `exit` + Enter doesn't
         // open the selected file.
-        if !(if in_term_win { self.term_area_focused() } else { self.focused }) {
+        if !(if in_term_win { self.term_area_focused() } else { self.ws.focused }) {
             if named == Some(Named::Enter) {
-                self.leaked_enter = true;
+                self.ws.leaked_enter = true;
             }
             return Task::none();
         }
-        if named == Some(Named::Enter) && self.leaked_enter {
+        if named == Some(Named::Enter) && self.ws.leaked_enter {
             return Task::none();
         }
 
@@ -133,7 +133,7 @@ impl App {
         }
         // Keys bound by their place (the key left of 1 slides the terminal
         // down or up): over the panels and terminals, not while typing in a box.
-        if !captured && self.dialog.is_none() && (in_term_win || matches!(self.screen, None | Some(Screen::Term(_)))) {
+        if !captured && self.ws.dialog.is_none() && (in_term_win || matches!(self.ws.screen, None | Some(Screen::Term(_)))) {
             if let Some(cmd) = self.keymap.command_physical(&physical, mods) {
                 // On some layouts (Slovenian: `¸`) the key is a dead key that
                 // would otherwise change the next letter typed.
@@ -142,9 +142,9 @@ impl App {
             }
         }
         // A terminal's close question shows in the window it was asked in.
-        let term_question = matches!(self.dialog, Some(Dialog::CloseTerm { .. })) && self.term_win.is_some();
+        let term_question = matches!(self.ws.dialog, Some(Dialog::CloseTerm { .. })) && self.term_win.is_some();
         if in_term_win && !term_question {
-            if self.dialog.is_some() || named.is_some_and(is_modifier_key) {
+            if self.ws.dialog.is_some() || named.is_some_and(is_modifier_key) {
                 return Task::none();
             }
             return self.term_key(&key, mods, text.as_deref());
@@ -153,62 +153,62 @@ impl App {
             return Task::none();
         }
         // The drop-down terminal with the keys gets them all (like the full-window one).
-        if self.screen.is_none() && self.dialog.is_none() && self.drop_keys_term().is_some() {
+        if self.ws.screen.is_none() && self.ws.dialog.is_none() && self.drop_keys_term().is_some() {
             if named.is_some_and(is_modifier_key) {
                 return Task::none();
             }
             return self.term_key(&key, mods, text.as_deref());
         }
         // (A dialog over a terminal or the disk usage tool gets the keys itself.)
-        let dialog_over = self.dialog.is_some() && (self.screen.term().is_some() || self.screen.disk_usage().is_some());
-        if self.screen.is_some() && !dialog_over && !in_term_win {
+        let dialog_over = self.ws.dialog.is_some() && (self.ws.screen.term().is_some() || self.ws.screen.disk_usage().is_some());
+        if self.ws.screen.is_some() && !dialog_over && !in_term_win {
             if named.is_some_and(is_modifier_key) {
                 return Task::none();
             }
             return self.screen_key(named, &key, &physical, mods, text, captured);
         }
-        if let Some(Dialog::Hotlist(_) | Dialog::History { .. } | Dialog::Palette(_)) = self.dialog {
+        if let Some(Dialog::Hotlist(_) | Dialog::History { .. } | Dialog::Palette(_)) = self.ws.dialog {
             if named.is_some_and(is_modifier_key) {
                 return Task::none();
             }
-            let task = match self.dialog {
+            let task = match self.ws.dialog {
                 Some(Dialog::History { .. }) => self.history_key(named, text.as_deref()),
                 Some(Dialog::Palette(_)) => self.palette_key(named, &key, mods, text.as_deref()),
                 _ => self.hotlist_key(named, text.as_deref(), mods),
             };
             return Task::batch([task, self.popup_snap()]);
         }
-        if let Some(Dialog::Update(_)) = self.dialog {
+        if let Some(Dialog::Update(_)) = self.ws.dialog {
             if named.is_some_and(is_modifier_key) || captured {
                 return Task::none();
             }
             return self.update_key(named, mods.shift());
         }
-        if let Some(Dialog::ShareLogin(_)) = self.dialog {
+        if let Some(Dialog::ShareLogin(_)) = self.ws.dialog {
             if named.is_some_and(is_modifier_key) {
                 return Task::none();
             }
             return self.share_key(named, mods.shift(), captured);
         }
-        if let Some(Dialog::Pack(_)) = self.dialog {
+        if let Some(Dialog::Pack(_)) = self.ws.dialog {
             if named.is_some_and(is_modifier_key) {
                 return Task::none();
             }
             return self.pack_key(named, mods.shift(), captured);
         }
-        if let Some(Dialog::Attrib(_)) = self.dialog {
+        if let Some(Dialog::Attrib(_)) = self.ws.dialog {
             if named.is_some_and(is_modifier_key) {
                 return Task::none();
             }
             return self.attrib_key(named, mods.shift(), captured);
         }
-        if let Some(Dialog::Checksum(_)) = self.dialog {
+        if let Some(Dialog::Checksum(_)) = self.ws.dialog {
             if named.is_some_and(is_modifier_key) || captured {
                 return Task::none();
             }
             return self.checksum_key(named, mods.shift());
         }
-        if let Some(Dialog::Compare { opts }) = &mut self.dialog {
+        if let Some(Dialog::Compare { opts }) = &mut self.ws.dialog {
             let option = match text.as_deref().map(str::to_ascii_lowercase).as_deref() {
                 Some("c") => Some(0),
                 Some("d") => Some(1),
@@ -220,7 +220,7 @@ impl App {
                 return Task::none();
             }
         }
-        if matches!(self.dialog, Some(Dialog::Elevate { .. }))
+        if matches!(self.ws.dialog, Some(Dialog::Elevate { .. }))
             && text.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("a"))
             && !mods.control()
             && !mods.alt()
@@ -228,10 +228,10 @@ impl App {
             // A: retry as administrator.
             return self.submit_dialog();
         }
-        if self.dialog.is_some() {
+        if self.ws.dialog.is_some() {
             // Dialogs with a text box keep Left/Right for its cursor.
             let has_input =
-                !matches!(self.dialog, Some(
+                !matches!(self.ws.dialog, Some(
                     Dialog::Delete { .. }
                         | Dialog::Compare { .. }
                         | Dialog::RemoveGroup { .. }
@@ -240,7 +240,7 @@ impl App {
                         | Dialog::Undo { .. }
                         | Dialog::Elevate { .. }
                 ));
-            if let (Some(Named::Tab), Some(Dialog::HotEdit { field, .. })) = (named, &mut self.dialog) {
+            if let (Some(Named::Tab), Some(Dialog::HotEdit { field, .. })) = (named, &mut self.ws.dialog) {
                 // Tab flips between the name and comment boxes.
                 *field = 1 - *field;
                 let id = if *field == 0 { dialog_input_id() } else { dialog_comment_id() };
@@ -252,16 +252,16 @@ impl App {
                 Some(Named::ArrowRight) if !has_input => Some(false),
                 _ => None,
             };
-            if let (Some(Named::ArrowUp | Named::ArrowDown), Some(Dialog::Split { input, .. })) = (named, &mut self.dialog) {
+            if let (Some(Named::ArrowUp | Named::ArrowDown), Some(Dialog::Split { input, .. })) = (named, &mut self.ws.dialog) {
                 // Up/Down step through the preset sizes.
                 *input = split::step_preset(input, named == Some(Named::ArrowDown));
                 return Task::none();
             }
             if escape {
-                self.dialog = None;
-                self.dialog_focus = None;
+                self.ws.dialog = None;
+                self.ws.dialog_focus = None;
             } else if let Some(back) = back {
-                self.dialog_focus = Some(button_focus::step(Some(self.dialog_focus.unwrap_or(1)), 2, back));
+                self.ws.dialog_focus = Some(button_focus::step(Some(self.ws.dialog_focus.unwrap_or(1)), 2, back));
             } else if named == Some(Named::Enter) && !captured {
                 return self.dialog_enter();
             }
@@ -270,25 +270,26 @@ impl App {
         if let Some(task) = self.tree_modal_key(named) {
             return task;
         }
-        if let Some(rename) = &mut self.rename {
+        if let Some(rename) = &mut self.ws.rename {
             if escape {
-                self.rename = None;
+                self.ws.rename = None;
             } else if self.keymap.command(&key, mods) == Some(Command::Rename) {
                 // F2 / Shift+F6 again: stem → extension → whole name.
                 return rename.select(rename.part.next(&rename.text, rename.is_dir));
             }
             return Task::none();
         }
-        if self.path_edit.is_some() {
+        if self.ws.path_edit.is_some() {
             return self.path_edit_key(named);
         }
-        if escape && self.nav[self.active].is_some() {
-            self.nav[self.active] = None;
+        if escape && self.ws.nav[self.ws.active].is_some() {
+            let active = self.ws.active;
+            self.ws.nav[active] = None;
             self.info("Cancelled");
             return Task::none();
         }
-        if escape && self.drag.as_ref().is_some_and(|d| d.active) {
-            self.drag = None;
+        if escape && self.ws.drag.as_ref().is_some_and(|d| d.active) {
+            self.ws.drag = None;
             return Task::none();
         }
         if escape && self.tree_tracks_mouse() {
@@ -323,8 +324,8 @@ impl App {
         // Quick search: plain typing jumps to matching names.
         let plain = !mods.control() && !mods.alt() && !mods.logo();
         let typed = text.filter(|t| plain && !t.is_empty() && !t.chars().any(char::is_control));
-        if self.filter_edit == Some(self.active) {
-            let mut filter = self.panel(self.active).filter().to_owned();
+        if self.ws.filter_edit == Some(self.ws.active) {
+            let mut filter = self.panel(self.ws.active).filter().to_owned();
             if let Some(t) = &typed {
                 filter.push_str(t);
                 return self.set_filter(filter);
@@ -335,7 +336,7 @@ impl App {
                     return self.set_filter(filter);
                 }
                 Some(Named::Escape) => {
-                    self.filter_edit = None;
+                    self.ws.filter_edit = None;
                     return self.set_filter(String::new());
                 }
                 // Moving the cursor keeps the filter box open.
@@ -343,19 +344,19 @@ impl App {
                     Named::ArrowUp | Named::ArrowDown | Named::PageUp | Named::PageDown | Named::Home | Named::End,
                 ) if !mods.control() && !mods.alt() => {}
                 _ => {
-                    self.filter_edit = None;
+                    self.ws.filter_edit = None;
                     // Ctrl+S again just closes the box, keeping the filter.
                     if self.keymap.command(&key, mods) == Some(Command::QuickFilter) {
                         return Task::none();
                     }
                 }
             }
-        } else if escape && !self.panel(self.active).filter().is_empty() {
+        } else if escape && !self.panel(self.ws.active).filter().is_empty() {
             // Esc drops an active filter before it clears the selection.
             return self.set_filter(String::new());
         }
 
-        let searching = self.quick_search.as_ref().is_some_and(|q| q.side == self.active);
+        let searching = self.ws.quick_search.as_ref().is_some_and(|q| q.side == self.ws.active);
         // With the hotlist tree shown, + adds the panel's folder to it (while not quick searching).
         if !searching && self.tree_visible() && hotlist_tree::is_plus(&key, typed.as_deref(), mods) {
             self.tree_add_from_panel();
@@ -370,12 +371,12 @@ impl App {
             match named {
                 Some(Named::Backspace) => return self.quick_search_back(),
                 Some(Named::Escape) => {
-                    self.quick_search = None;
+                    self.ws.quick_search = None;
                     return Task::none();
                 }
                 Some(Named::ArrowDown) => return self.quick_search_step(true),
                 Some(Named::ArrowUp) => return self.quick_search_step(false),
-                _ => self.quick_search = None,
+                _ => self.ws.quick_search = None,
             }
         }
 

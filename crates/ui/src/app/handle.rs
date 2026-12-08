@@ -4,7 +4,7 @@ use super::*;
 
 impl App {
     pub(in crate::app) fn handle(&mut self, message: Message) -> Task<Message> {
-        if !self.counts.is_empty() {
+        if !self.ws.counts.is_empty() {
             self.prune_counts();
         }
         // Grid layouts follow the last drawn size of each side.
@@ -19,20 +19,20 @@ impl App {
             Message::ToolPlaced(kind, place) => self.tool_placed(kind, place),
             Message::KeyReleased(key) => {
                 if let keyboard::Key::Named(Named::Enter) = key {
-                    self.leaked_enter = false;
+                    self.ws.leaked_enter = false;
                 }
             }
             Message::WindowFocused => {
-                self.focused = true;
+                self.ws.focused = true;
                 self.term_looked_at();
             }
-            Message::WindowUnfocused => self.focused = false,
-            Message::Modifiers(m) => self.modifiers = m,
+            Message::WindowUnfocused => self.ws.focused = false,
+            Message::Modifiers(m) => self.ws.modifiers = m,
             Message::Run(cmd) => return self.run(cmd),
             Message::Click(side, index) => {
                 self.leave_edits();
                 self.focus_panel(side);
-                let (ctrl, shift) = (self.modifiers.control(), self.modifiers.shift());
+                let (ctrl, shift) = (self.ws.modifiers.control(), self.ws.modifiers.shift());
                 if ctrl || shift {
                     // Selecting: Ctrl+click toggles, Shift+click picks the
                     // range from the anchor, Ctrl+Shift+click adds it. No
@@ -43,8 +43,8 @@ impl App {
                     } else {
                         panel.toggle_at(index);
                     }
-                    self.drag = None;
-                    self.last_click = None;
+                    self.ws.drag = None;
+                    self.ws.last_click = None;
                     return Task::none();
                 }
                 let panel = self.panel_mut(side);
@@ -52,7 +52,7 @@ impl App {
                 // selected item that waits for the release, so the whole
                 // selection can still be dragged.
                 let on_selected = panel.click_at(index);
-                self.drag = Some(Drag {
+                self.ws.drag = Some(Drag {
                     side,
                     start: None,
                     active: false,
@@ -63,19 +63,19 @@ impl App {
                 });
                 let now = Instant::now();
                 let double = matches!(
-                    self.last_click,
+                    self.ws.last_click,
                     Some((s, i, t)) if s == side && i == index && now - t < DOUBLE_CLICK
                 );
                 if double {
-                    self.last_click = None;
-                    self.drag = None;
+                    self.ws.last_click = None;
+                    self.ws.drag = None;
                     return self.run(Command::Open);
                 }
-                self.last_click = Some((side, index, now));
+                self.ws.last_click = Some((side, index, now));
             }
             Message::SweepPress(side, index) => return self.sweep_press(side, index),
             Message::SweepMove(side, y) => {
-                if let Some(sweep) = self.sweep.as_mut().filter(|s| s.side == side) {
+                if let Some(sweep) = self.ws.sweep.as_mut().filter(|s| s.side == side) {
                     sweep.local_y = Some(y);
                 }
             }
@@ -100,7 +100,7 @@ impl App {
                 }
                 // The context menu opens on release, unless this turns into
                 // a right-button drag.
-                self.drag = Some(Drag {
+                self.ws.drag = Some(Drag {
                     side,
                     start: None,
                     active: false,
@@ -182,35 +182,35 @@ impl App {
                     if let Some(s) = snap {
                         let cursor = self.panel(side).current().map(|e| e.name.clone());
                         let deadline = Instant::now() + Duration::from_secs(5);
-                        self.focus_new = Some(FocusNew { side, folder: s.folder, before: s.before, deadline, cursor });
+                        self.ws.focus_new = Some(FocusNew { side, folder: s.folder, before: s.before, deadline, cursor });
                     }
                     self.reload_panels();
                 }
                 Err(e) => self.error(e),
             },
             Message::Hover(side, index) => {
-                self.hover = Some((side, index));
+                self.ws.hover = Some((side, index));
                 self.sweep_to(side, index);
             }
             // Only that row's hover: the next row's enter may come first.
             Message::HoverRowEnd(side, index) => {
-                if self.hover == Some((side, index)) {
-                    self.hover = None;
+                if self.ws.hover == Some((side, index)) {
+                    self.ws.hover = None;
                 }
             }
             Message::HoverEnd(side) => {
-                if self.hover.is_some_and(|(s, _)| s == side) {
-                    self.hover = None;
+                if self.ws.hover.is_some_and(|(s, _)| s == side) {
+                    self.ws.hover = None;
                 }
             }
             Message::MouseMoved(position) => {
-                self.mouse = position;
-                if self.split_drag {
-                    let old = self.split;
+                self.ws.mouse = position;
+                if self.ws.split_drag {
+                    let old = self.ws.split;
                     self.drag_split_to(position.x);
                     if theme::software() {
-                        self.split_ghost = Some(self.split_x());
-                        self.split = old;
+                        self.ws.split_ghost = Some(self.split_x());
+                        self.ws.split = old;
                     } else {
                         self.sync_grids();
                     }
@@ -225,38 +225,38 @@ impl App {
             }
             Message::SplitPress => {
                 let now = Instant::now();
-                if matches!(self.split_click, Some(t) if now - t < DOUBLE_CLICK) {
-                    self.split_click = None;
-                    self.split_drag = false;
-                    self.split = 0.5;
+                if matches!(self.ws.split_click, Some(t) if now - t < DOUBLE_CLICK) {
+                    self.ws.split_click = None;
+                    self.ws.split_drag = false;
+                    self.ws.split = 0.5;
                     self.sync_grids();
                 } else {
-                    self.split_click = Some(now);
-                    self.split_drag = true;
+                    self.ws.split_click = Some(now);
+                    self.ws.split_drag = true;
                 }
             }
             Message::ColumnPress(side, col) => {
                 let now = Instant::now();
-                if matches!(self.column_click, Some((c, t)) if c == col && now - t < DOUBLE_CLICK) {
-                    self.column_click = None;
-                    self.column_drag = None;
+                if matches!(self.ws.column_click, Some((c, t)) if c == col && now - t < DOUBLE_CLICK) {
+                    self.ws.column_click = None;
+                    self.ws.column_drag = None;
                     self.columns[col] = session::DEFAULT_COLUMNS[col];
                 } else {
-                    self.column_click = Some((col, now));
+                    self.ws.column_click = Some((col, now));
                     self.column_press(side, col);
                 }
             }
             Message::MouseUp(right) => {
                 if !right {
-                    self.sweep = None;
+                    self.ws.sweep = None;
                 }
-                if std::mem::take(&mut self.split_drag) && self.split_ghost.take().is_some() {
-                    self.drag_split_to(self.mouse.x);
+                if std::mem::take(&mut self.ws.split_drag) && self.ws.split_ghost.take().is_some() {
+                    self.drag_split_to(self.ws.mouse.x);
                     self.sync_grids();
                 }
-                self.column_drag = None;
-                self.du_drag = None;
-                self.term_drop_drag = false;
+                self.ws.column_drag = None;
+                self.ws.du_drag = None;
+                self.ws.term_drop_drag = false;
                 if !right {
                     self.viewer_release();
                     if self.tree_tracks_mouse() {
@@ -266,7 +266,7 @@ impl App {
                 return self.finish_drag(right);
             }
             Message::ClipboardSet(result, cut) => {
-                self.status = Some(match result {
+                self.ws.status = Some(match result {
                     Ok(n) => {
                         let verb = if cut { "Cut" } else { "Copied" };
                         let what = if n == 1 { "1 item".to_owned() } else { format!("{n} items") };
@@ -281,7 +281,7 @@ impl App {
                 // Dropped back onto our own window: that drop is handled as
                 // FileDropped, and the effect reported by the window's drop
                 // target isn't meaningful.
-                let dropped_on_self = !self.dropped.is_empty() || matches!(self.dialog, Some(Dialog::Transfer { .. }));
+                let dropped_on_self = !self.ws.dropped.is_empty() || matches!(self.ws.dialog, Some(Dialog::Transfer { .. }));
                 if dropped_on_self {
                     return Task::none();
                 }
@@ -325,39 +325,39 @@ impl App {
                 // One hover event arrives per file; the button is still held
                 // while hovering, so any of them reads it. No drop has
                 // arrived yet, so this is still the drag in progress.
-                if self.dropped.is_empty() {
-                    self.drop_right = rc_platform::right_button_down();
+                if self.ws.dropped.is_empty() {
+                    self.ws.drop_right = rc_platform::right_button_down();
                 }
             }
-            Message::HoverLeft => self.drop_right = false,
+            Message::HoverLeft => self.ws.drop_right = false,
             Message::FileDropped(path) => {
-                self.dropped.push(path);
+                self.ws.dropped.push(path);
                 // Several events arrive for one drop; ask for the position once.
-                if self.dropped.len() == 1 {
-                    return window::run(self.main_window, |h| rc_platform::cursor_in_window(native_handle(h)))
+                if self.ws.dropped.len() == 1 {
+                    return window::run(self.ws.id, |h| rc_platform::cursor_in_window(native_handle(h)))
                         .map(Message::DropPosition);
                 }
             }
             Message::DropPosition(position) => {
-                let sources = std::mem::take(&mut self.dropped);
+                let sources = std::mem::take(&mut self.ws.dropped);
                 // Take the flag: it belongs to this drop only.
-                let drop_right = self.drop_right;
-                self.drop_right = false;
-                self.status = None;
+                let drop_right = self.ws.drop_right;
+                self.ws.drop_right = false;
+                self.ws.status = None;
                 // A drop from another app leaves that app in front, which
                 // can hide our drop menu or Copy dialog: come to the front
                 // first (winit's focus gets past Windows' foreground lock).
-                let focus = window::gain_focus(self.main_window);
+                let focus = window::gain_focus(self.ws.id);
                 // On the terminal (whole window, or the drop-down down to its bottom edge).
                 let on_drop = self.drop_bottom().is_some_and(|bottom| position.is_some_and(|(_, y)| y < bottom));
-                if matches!(self.screen, Some(Screen::Term(_))) || on_drop {
+                if matches!(self.ws.screen, Some(Screen::Term(_))) || on_drop {
                     self.term_drop(&sources);
                     return focus;
                 }
                 if position.is_some_and(|(x, _)| self.tree_visible() && x < self.panels_x()) {
                     return focus.chain(self.tree_drop_external(sources));
                 }
-                let side = position.map(|(x, _)| usize::from(x >= self.split_x())).unwrap_or(self.active);
+                let side = position.map(|(x, _)| usize::from(x >= self.split_x())).unwrap_or(self.ws.active);
                 self.focus_panel(side);
                 let target = self.panel(side).path.clone();
                 // A right drag from outside lands our drop menu, like an
@@ -380,7 +380,7 @@ impl App {
             }
             Message::VirtualDropped(drop) => return self.virtual_drop(drop),
             // Ctrl+wheel zooms the file lists (one step a notch).
-            Message::Wheel(_, lines) if self.modifiers.control() => {
+            Message::Wheel(_, lines) if self.ws.modifiers.control() => {
                 let step = lines.round() as i32;
                 if step != 0 {
                     self.zoom_panels(Some(step));
@@ -391,12 +391,12 @@ impl App {
                 // Three lines a notch in the list, one row of thumbnails.
                 let step = if self.panel(side).thumbnails { -lines } else { -lines * 3.0 };
                 // Keep the fraction, but drop it when the direction flips.
-                if self.wheel_rest * step < 0.0 {
-                    self.wheel_rest = 0.0;
+                if self.ws.wheel_rest * step < 0.0 {
+                    self.ws.wheel_rest = 0.0;
                 }
-                let total = self.wheel_rest + step;
+                let total = self.ws.wheel_rest + step;
                 let whole = total.trunc();
-                self.wheel_rest = total - whole;
+                self.ws.wheel_rest = total - whole;
                 if whole != 0.0 {
                     self.panel_mut(side).scroll_by(whole as isize, rows);
                 }
@@ -441,7 +441,7 @@ impl App {
             Message::CloseRequested => return self.request_quit(),
             Message::Quit(placement) => {
                 if placement.is_some() {
-                    self.placement = placement;
+                    self.ws.placement = placement;
                 }
                 self.archive_edits_flush();
                 self.save_session();
@@ -450,8 +450,8 @@ impl App {
             }
             // Minimising reports a zero size; keep the last real one.
             Message::Resized(size) if size.width > 0.0 && size.height > 0.0 => {
-                self.window_width = size.width;
-                self.window_height = size.height;
+                self.ws.window_width = size.width;
+                self.ws.window_height = size.height;
             }
             Message::Resized(_) => {}
             Message::TabSelect(side, index) => {
@@ -465,8 +465,8 @@ impl App {
             }
             Message::TabBarClick(side) => {
                 let now = Instant::now();
-                let double = matches!(self.last_tab_bar_click, Some((s, t)) if s == side && now - t < DOUBLE_CLICK);
-                self.last_tab_bar_click = (!double).then_some((side, now));
+                let double = matches!(self.ws.last_tab_bar_click, Some((s, t)) if s == side && now - t < DOUBLE_CLICK);
+                self.ws.last_tab_bar_click = (!double).then_some((side, now));
                 if double {
                     return self.update(Message::TabNew(side));
                 }
@@ -481,18 +481,18 @@ impl App {
                 self.leave_edits();
                 self.focus_panel(side);
                 let text = remote::display(&self.panel(side).path);
-                self.path_edit = Some(PathEdit { side, text, suggestions: Vec::new(), selected: None, cache: None });
+                self.ws.path_edit = Some(PathEdit { side, text, suggestions: Vec::new(), selected: None, cache: None });
                 return Task::batch([iced::widget::operation::focus(path_input_id()), iced::widget::operation::select_all(path_input_id())]);
             }
             Message::PathInput(value) => {
-                if let Some(edit) = &mut self.path_edit {
+                if let Some(edit) = &mut self.ws.path_edit {
                     edit.text = value;
                 }
                 return self.refresh_suggestions();
             }
             Message::Compared(token, diff) => {
-                if self.comparing.as_ref().is_some_and(|(c, ..)| Arc::ptr_eq(c, &token)) {
-                    let (_, left, right) = self.comparing.take().unwrap();
+                if self.ws.comparing.as_ref().is_some_and(|(c, ..)| Arc::ptr_eq(c, &token)) {
+                    let (_, left, right) = self.ws.comparing.take().unwrap();
                     match diff {
                         Some(diff) if self.panel(0).path == left && self.panel(1).path == right => {
                             self.apply_compare(diff)
@@ -502,17 +502,17 @@ impl App {
                 }
             }
             Message::CompareToggle(i) => {
-                if let Some(Dialog::Compare { opts }) = &mut self.dialog {
+                if let Some(Dialog::Compare { opts }) = &mut self.ws.dialog {
                     toggle_compare_option(opts, i);
                 }
             }
             Message::DirSize(dir, name, size) => {
-                for panel in self.sides.iter_mut().flat_map(|s| s.tabs.iter_mut()).filter(|p| p.path == dir) {
+                for panel in self.ws.sides.iter_mut().flat_map(|s| s.tabs.iter_mut()).filter(|p| p.path == dir) {
                     panel.set_dir_size(&name, size);
                 }
             }
             Message::Subfolders(dir, names) => {
-                if let Some(edit) = &mut self.path_edit {
+                if let Some(edit) = &mut self.ws.path_edit {
                     if edit.cache.as_ref().is_some_and(|(cached, _)| *cached == dir) {
                         edit.cache = Some((dir, Some(names)));
                         return self.refresh_suggestions();
@@ -521,7 +521,7 @@ impl App {
             }
             Message::PathSubmit => {
                 let picked = self
-                    .path_edit
+                    .ws.path_edit
                     .as_ref()
                     .and_then(|e| e.selected.and_then(|i| e.suggestions.get(i).cloned()));
                 return match picked {
@@ -531,18 +531,18 @@ impl App {
             }
             Message::PathPick(path) => return self.go_to_path(path),
             Message::RenameInput(value) => {
-                if let Some(rename) = &mut self.rename {
+                if let Some(rename) = &mut self.ws.rename {
                     rename.text = value;
                 }
             }
             Message::RenameSubmit => self.commit_rename(),
             Message::QuickSearchTimeout(seq) => {
-                if self.quick_search.as_ref().is_some_and(|q| q.seq == seq) {
-                    self.quick_search = None;
+                if self.ws.quick_search.as_ref().is_some_and(|q| q.seq == seq) {
+                    self.ws.quick_search = None;
                 }
             }
             Message::DialogComment(value) => {
-                if let Some(Dialog::HotEdit { comment, .. }) = &mut self.dialog {
+                if let Some(Dialog::HotEdit { comment, .. }) = &mut self.ws.dialog {
                     *comment = value;
                 }
             }
@@ -554,18 +554,18 @@ impl App {
                     | Dialog::Split { input, .. }
                     | Dialog::Unpack { input, .. }
                     | Dialog::Password { input, .. },
-                ) = &mut self.dialog
+                ) = &mut self.ws.dialog
                 {
                     *input = value;
-                } else if let Some(Dialog::HotEdit { name, .. }) = &mut self.dialog {
+                } else if let Some(Dialog::HotEdit { name, .. }) = &mut self.ws.dialog {
                     *name = value;
                 }
             }
             Message::DialogSubmit => return self.submit_dialog(),
             Message::DialogEnter => return self.dialog_enter(),
             Message::DialogCancel => {
-                self.dialog = None;
-                self.dialog_focus = None;
+                self.ws.dialog = None;
+                self.ws.dialog_focus = None;
             }
             Message::HotlistPick(i) => return self.hotlist_pick(i),
             Message::HotlistNewTab(i) => return self.hotlist_new_tab(i),
@@ -614,7 +614,7 @@ impl App {
             Message::Net(msg) => return self.net_update(msg),
             Message::Devices(msg) => return self.devices_update(msg),
             Message::Extracted(result) => {
-                self.status = Some(match result.and_then(|p| launch(&p).map_err(|e| e.to_string())) {
+                self.ws.status = Some(match result.and_then(|p| launch(&p).map_err(|e| e.to_string())) {
                     Ok(msg) => (msg, Tone::Success),
                     Err(e) => (e, Tone::Error),
                 });
@@ -645,7 +645,7 @@ impl App {
             Message::NoteExpired(gen) => self.note_expired(gen),
             Message::StatusExpired(gen) => self.status_expired(gen),
             Message::HelpHover(row) => {
-                if let Some(h) = self.screen.help_mut() {
+                if let Some(h) = self.ws.screen.help_mut() {
                     h.hovered = row;
                 }
             }
@@ -656,8 +656,8 @@ impl App {
             Message::Pack(msg) => return self.pack_msg(msg),
             Message::ArchiveEdit(msg) => return self.archive_edit_update(msg),
             Message::Navigated(side, seq, result) => {
-                let current = self.sides[side].current;
-                let pending = self.nav[side].take_if(|p| p.seq == seq && p.tab == current);
+                let current = self.ws.sides[side].current;
+                let pending = self.ws.nav[side].take_if(|p| p.seq == seq && p.tab == current);
                 // Abandoned, superseded, or the history changed meanwhile.
                 if let Some(p) = pending.filter(|p| self.panel(side).nav_target(&p.nav).as_ref() == Some(&p.path)) {
                     return self.finish_nav(side, p.nav, result);

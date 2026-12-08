@@ -107,7 +107,7 @@ fn focus_task(c: Control) -> Task<Message> {
 
 impl App {
     fn attrib_dialog(&mut self) -> Option<&mut AttribDialog> {
-        match &mut self.dialog {
+        match &mut self.ws.dialog {
             Some(Dialog::Attrib(d)) => Some(d),
             _ => None,
         }
@@ -115,7 +115,7 @@ impl App {
 
     /// `cm_SetAttrib`: opens the dialog for the selected files (or the cursor entry).
     pub(super) fn open_attrib(&mut self) -> Task<Message> {
-        let panel = self.panel(self.active);
+        let panel = self.panel(self.ws.active);
         if vfs::is_virtual(&panel.path) {
             self.info("Can only change attributes of local files, not in an archive or on a server");
             return Task::none();
@@ -149,8 +149,8 @@ impl App {
             }
         }
         self.leave_edits();
-        self.dialog = Some(Dialog::Attrib(Box::new(dialog)));
-        self.dialog_focus = None;
+        self.ws.dialog = Some(Dialog::Attrib(Box::new(dialog)));
+        self.ws.dialog_focus = None;
         unfocus_boxes()
     }
 
@@ -178,7 +178,7 @@ impl App {
                 Task::none()
             }
             AttribMsg::Cancel => {
-                self.dialog = None;
+                self.ws.dialog = None;
                 Task::none()
             }
             AttribMsg::Ok => self.attrib_ok(),
@@ -187,7 +187,7 @@ impl App {
 
     /// OK: starts the job. A date that can't be read keeps the dialog open.
     fn attrib_ok(&mut self) -> Task<Message> {
-        let Some(Dialog::Attrib(d)) = self.dialog.take() else { return Task::none() };
+        let Some(Dialog::Attrib(d)) = self.ws.dialog.take() else { return Task::none() };
         let change = match d.change() {
             Ok(c) => c,
             Err(e) => {
@@ -195,7 +195,7 @@ impl App {
                 self.error(e);
                 let mut d = d;
                 d.focus = focus;
-                self.dialog = Some(Dialog::Attrib(d));
+                self.ws.dialog = Some(Dialog::Attrib(d));
                 return focus_task(focus);
             }
         };
@@ -215,7 +215,7 @@ impl App {
         let in_box = matches!(focus, Control::Modified | Control::Created);
         match named {
             Some(Named::Escape) => {
-                self.dialog = None;
+                self.ws.dialog = None;
                 Task::none()
             }
             Some(Named::Tab) => {

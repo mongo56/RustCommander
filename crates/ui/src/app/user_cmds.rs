@@ -18,8 +18,8 @@ impl App {
     /// Runs user command `i` on the active panel.
     pub(super) fn run_user(&mut self, i: usize) -> Task<Message> {
         let Some(cmd) = self.user_cmds.get(i).cloned() else { return Task::none() };
-        self.status = None;
-        let (active, other) = (self.active, 1 - self.active);
+        self.ws.status = None;
+        let (active, other) = (self.ws.active, 1 - self.ws.active);
         let mut used = user_cmd::used(&cmd.run);
         used.extend(user_cmd::used(&cmd.cwd));
         let virtual_path = |p: &Path| vfs::is_virtual(p);

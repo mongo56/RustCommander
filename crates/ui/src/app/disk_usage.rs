@@ -498,7 +498,7 @@ fn header_text(tree: &Tree, took: Duration) -> String {
 
 impl App {
     pub(super) fn open_disk_usage(&mut self) -> Task<Message> {
-        let side = self.active;
+        let side = self.ws.active;
         self.leave_edits();
         let panel = self.panel(side);
         // An archive under the cursor is scanned like a folder when the panel
@@ -544,14 +544,14 @@ impl App {
         if du.is_virtual() {
             du.measure = Measure::Size;
         }
-        self.screen = Some(Screen::DiskUsage(Box::new(du)));
+        self.ws.screen = Some(Screen::DiskUsage(Box::new(du)));
         if reuse { Task::none() } else { self.start_disk_usage() }
     }
 
     /// Closes the tool (cancelling its scan), keeping a finished tree for the
     /// next open.
     fn close_disk_usage(&mut self) {
-        if let Some(mut d) = self.screen.take_disk_usage() {
+        if let Some(mut d) = self.ws.screen.take_disk_usage() {
             d.stop();
             // A folder still being scanned again leaves the tree out of date.
             self.disk_usage_last = (d.scanned.is_some() && d.rescanning.is_none()).then_some(d);
@@ -561,7 +561,7 @@ impl App {
     fn start_disk_usage(&mut self) -> Task<Message> {
         self.next_listing += 1;
         let seq = self.next_listing;
-        let Some(d) = self.screen.disk_usage_mut() else { return Task::none() };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return Task::none() };
         d.stop();
         let cancel = Arc::new(AtomicBool::new(false));
         d.running = Some(cancel.clone());
@@ -596,12 +596,12 @@ impl App {
 
     /// Rows of the list, which gets `du_split` of the space (the treemap the rest).
     fn du_rows(&self) -> usize {
-        ((self.window_height - DU_CHROME_H) * du_clamp_split(self.du_split) / ROW_H).floor().max(1.0) as usize
+        ((self.ws.window_height - DU_CHROME_H) * du_clamp_split(self.du_split) / ROW_H).floor().max(1.0) as usize
     }
 
     fn du_move(&mut self, delta: isize) {
         let rows = self.du_rows();
-        let Some(d) = self.screen.disk_usage_mut() else { return };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return };
         let len = d.len();
         d.cursor = d.cursor.saturating_add_signed(delta).min(len.saturating_sub(1));
         d.top = visible_start(d.top, d.cursor, rows, len);
@@ -610,7 +610,7 @@ impl App {
     /// Runs `f` on the outline with the cursor, and keeps the cursor on screen.
     fn du_outline(&mut self, f: impl FnOnce(&mut Outline, &Tree, usize) -> usize) {
         let rows = self.du_rows();
-        let Some(d) = self.screen.disk_usage_mut() else { return };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return };
         let Some(s) = &mut d.scanned else { return };
         let tree = s.tree.clone();
         d.cursor = f(&mut s.outline, &tree, d.cursor).min(s.outline.rows.len().saturating_sub(1));
@@ -620,7 +620,7 @@ impl App {
     /// Shows the item under the cursor in the tool's panel: its folder with
     /// the cursor on it (the root: the root itself).
     fn du_go_to(&mut self) -> Task<Message> {
-        let Some(d) = self.screen.disk_usage() else { return Task::none() };
+        let Some(d) = self.ws.screen.disk_usage() else { return Task::none() };
         let Some(s) = &d.scanned else { return Task::none() };
         let Some(&(node, _)) = s.outline.rows.get(d.cursor) else { return Task::none() };
         let path = s.tree.path(&d.root, node);
@@ -640,7 +640,7 @@ impl App {
     /// F8 / Delete (`permanent`: Shift+Delete) on the item under the cursor:
     /// asks with the panels' delete dialog, which shows over the tool.
     fn du_delete(&mut self, permanent: bool) -> Task<Message> {
-        let Some(d) = self.screen.disk_usage_mut() else { return Task::none() };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return Task::none() };
         let Some(s) = &d.scanned else { return Task::none() };
         let Some(&(node, _)) = s.outline.rows.get(d.cursor) else { return Task::none() };
         if d.deleting.is_some() {
@@ -657,15 +657,15 @@ impl App {
         }
         let path = s.tree.path(&d.root, node);
         d.delete_ask = Some((d.seq, node, path.clone()));
-        self.dialog = Some(Dialog::Delete { paths: vec![path], to_trash: !permanent });
-        self.dialog_focus = None;
+        self.ws.dialog = Some(Dialog::Delete { paths: vec![path], to_trash: !permanent });
+        self.ws.dialog_focus = None;
         Task::none()
     }
 
     /// The delete dialog was confirmed and started job `id` for `paths`: if
     /// that is the tool's delete, it waits for the job (see `du_job_done`).
     pub(super) fn du_delete_started(&mut self, id: u64, paths: &[PathBuf]) {
-        let Some(d) = self.screen.disk_usage_mut() else { return };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return };
         let Some((seq, node, path)) = d.delete_ask.take() else { return };
         if paths != std::slice::from_ref(&path) {
             return;
@@ -689,9 +689,9 @@ impl App {
         self.next_listing += 1;
         let gen = self.next_listing;
         let mine = |d: &DiskUsage| d.deleting.as_ref().is_some_and(|x| x.0 == id);
-        let in_screen = self.screen.disk_usage().is_some_and(mine);
+        let in_screen = self.ws.screen.disk_usage().is_some_and(mine);
         let d = match in_screen {
-            true => self.screen.disk_usage_mut(),
+            true => self.ws.screen.disk_usage_mut(),
             false => self.disk_usage_last.as_mut().filter(|d| mine(d)),
         };
         let Some(d) = d else { return Task::none() };
@@ -745,7 +745,7 @@ impl App {
     /// Scans the whole tree again after a delete, with its summary in the footer.
     fn du_scan_again(&mut self, summary: Option<(String, Tone)>) -> Task<Message> {
         let task = self.start_disk_usage();
-        if let Some(d) = self.screen.disk_usage_mut() {
+        if let Some(d) = self.ws.screen.disk_usage_mut() {
             let what = summary.map_or(String::new(), |(t, _)| format!("{t} \u{b7} "));
             d.note = Some((format!("{what}scanning again"), Tone::Info));
         }
@@ -758,7 +758,7 @@ impl App {
     fn du_start_rescan(&mut self, node: u32, path: PathBuf, summary: Option<(String, Tone)>) -> Task<Message> {
         self.next_listing += 1;
         let seq = self.next_listing;
-        let Some(d) = self.screen.disk_usage_mut() else { return Task::none() };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return Task::none() };
         d.stop();
         let cancel = Arc::new(AtomicBool::new(false));
         d.running = Some(cancel.clone());
@@ -785,7 +785,7 @@ impl App {
         let rows = self.du_rows();
         self.next_listing += 1;
         let gen = self.next_listing;
-        let Some(d) = self.screen.disk_usage_mut() else { return Task::none() };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return Task::none() };
         let Some(Rescanning { node, summary, .. }) = d.rescanning.take() else { return Task::none() };
         d.running = None;
         d.progress = None;
@@ -831,8 +831,8 @@ impl App {
 
     /// The shell context menu of the item under the cursor (at the mouse).
     fn du_context_menu(&mut self) -> Task<Message> {
-        let extended = self.modifiers.shift();
-        let Some(d) = self.screen.disk_usage_mut() else { return Task::none() };
+        let extended = self.ws.modifiers.shift();
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return Task::none() };
         let Some(s) = &d.scanned else { return Task::none() };
         let Some(&(node, _)) = s.outline.rows.get(d.cursor) else { return Task::none() };
         if d.is_virtual() {
@@ -845,7 +845,7 @@ impl App {
             return Task::none();
         };
         let items = vec![path];
-        window::run(self.main_window, move |w| {
+        window::run(self.ws.id, move |w| {
             rc_platform::show_context_menu(native_handle(w), &folder, &items, extended, None)
         })
             .map(|result| Message::DiskUsage(DuMsg::ContextDone(result)))
@@ -853,7 +853,7 @@ impl App {
 
     /// Sets the folder the map shows: `pick(tree, cursor node, zoom)`.
     fn du_zoom(&mut self, pick: impl FnOnce(&Tree, u32, u32) -> u32) {
-        let Some(d) = self.screen.disk_usage_mut() else { return };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return };
         let Some(s) = &mut d.scanned else { return };
         let Some(&(node, _)) = s.outline.rows.get(d.cursor) else { return };
         s.zoom = pick(&s.tree, node, s.zoom);
@@ -864,9 +864,9 @@ impl App {
     /// then renders the map as shown (zoomed folder, measure, colours, extension highlight) into that PNG on a
     /// worker thread. Cancelling the dialog does nothing.
     fn du_export(&mut self) -> Task<Message> {
-        let other = self.screen.disk_usage_mut().map_or(0, |d| 1 - d.side.min(1));
+        let other = self.ws.screen.disk_usage_mut().map_or(0, |d| 1 - d.side.min(1));
         let other_path = self.panel(other).path.clone();
-        let Some(d) = self.screen.disk_usage_mut() else { return Task::none() };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return Task::none() };
         let Some(s) = &d.scanned else { return Task::none() };
         let (tree, zoom, ext_colors, ext_sel) = (s.tree.clone(), s.zoom, s.ext_colors.clone(), d.ext_sel);
         let root = d.root.clone();
@@ -885,7 +885,7 @@ impl App {
         let bg = color_rgba(theme::c().panel);
         let mut data = Some((tree, ext_colors));
         // The dialog blocks the main thread like the context menus do; nothing is written when it is cancelled.
-        window::run(self.main_window, move |handle| {
+        window::run(self.ws.id, move |handle| {
             rc_platform::save_file_dialog(native_handle(handle), &dir, &suggested, ("PNG image (*.png)", "*.png"), "png")
         })
         .then(move |path| {
@@ -914,7 +914,7 @@ impl App {
     fn du_toggle_measure(&mut self) {
         self.next_listing += 1;
         let gen = self.next_listing;
-        let Some(d) = self.screen.disk_usage_mut() else { return };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return };
         if d.is_virtual() && d.measure == Measure::Size {
             let msg = "Size on disk isn't known inside archives and on servers: the sizes shown are the files' own";
             d.note = Some((msg.to_owned(), Tone::Info));
@@ -931,7 +931,7 @@ impl App {
     /// Moves the extension selection (Tab focus on the extension list).
     fn du_ext_move(&mut self, delta: isize) {
         let rows = self.du_rows();
-        let Some(d) = self.screen.disk_usage_mut() else { return };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return };
         let Some(s) = &d.scanned else { return };
         d.ext_sel = ext_step(&s.ext_order, d.ext_sel, delta);
         if let Some(pos) = d.ext_sel.and_then(|e| s.ext_order.iter().position(|&x| x == e)) {
@@ -941,7 +941,7 @@ impl App {
 
     pub(super) fn disk_usage_update(&mut self, msg: DuMsg) -> Task<Message> {
         let rows = self.du_rows();
-        let Some(d) = self.screen.disk_usage_mut() else { return Task::none() };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return Task::none() };
         match msg {
             DuMsg::Event(seq, e) => {
                 let rescan = d.rescanning.as_ref().is_some_and(|r| r.seq == seq);
@@ -1043,7 +1043,7 @@ impl App {
                 });
             }
             DuMsg::Close => self.close_disk_usage(),
-            DuMsg::DividerPress => self.du_drag = Some((None, self.du_split)),
+            DuMsg::DividerPress => self.ws.du_drag = Some((None, self.du_split)),
         }
         Task::none()
     }
@@ -1051,9 +1051,9 @@ impl App {
     /// Mouse moved to window y while the divider is dragged: the list gets
     /// the share the divider's move gives it.
     pub(super) fn du_divider_dragged(&mut self, y: f32) {
-        if let Some((y0, start)) = &mut self.du_drag {
+        if let Some((y0, start)) = &mut self.ws.du_drag {
             let (y0, start) = (*y0.get_or_insert(y), *start);
-            self.du_split = du_split_dragged(start, y - y0, self.window_height - DU_CHROME_H);
+            self.du_split = du_split_dragged(start, y - y0, self.ws.window_height - DU_CHROME_H);
         }
     }
 
@@ -1098,7 +1098,7 @@ impl App {
         mods: keyboard::Modifiers,
     ) -> Task<Message> {
         let page = self.du_rows().saturating_sub(1).max(1) as isize;
-        let Some(d) = self.screen.disk_usage_mut() else { return Task::none() };
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return Task::none() };
         d.note = None;
         if mods.control() && !mods.alt() && !mods.shift() && matches!(named, Some(Named::ArrowUp | Named::ArrowDown)) {
             let step = if named == Some(Named::ArrowDown) { DU_SPLIT_STEP } else { -DU_SPLIT_STEP };
@@ -1133,7 +1133,7 @@ impl App {
             Some(Named::Escape) => return self.disk_usage_update(DuMsg::Close),
             Some(Named::F5) => return self.disk_usage_update(DuMsg::Rescan),
             Some(Named::Tab) => {
-                if let Some(d) = self.screen.disk_usage_mut() {
+                if let Some(d) = self.ws.screen.disk_usage_mut() {
                     d.on_exts = !d.on_exts && d.scanned.is_some();
                 }
             }
@@ -1379,7 +1379,7 @@ impl App {
             false => HINTS.to_vec(),
         };
         let left: Element<'a, Message> = if note.is_empty() {
-            theme::key_hints_row(&hints, self.window_width - 340.0)
+            theme::key_hints_row(&hints, self.ws.window_width - 340.0)
         } else {
             text(note).size(12).color(note_color).wrapping(Wrapping::None).into()
         };

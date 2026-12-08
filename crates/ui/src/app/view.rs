@@ -74,7 +74,7 @@ impl App {
         }
         let panels = panels.push(self.side_view(1));
 
-        let base: Element<'_, Message> = match &self.screen {
+        let base: Element<'_, Message> = match &self.ws.screen {
             Some(Screen::Help(h)) => self.help_view(h),
             Some(Screen::Settings(s)) => self.settings_view(s),
             Some(Screen::Connect(c)) => self.connect_view(c),
@@ -101,11 +101,11 @@ impl App {
             .or_else(|| {
                 // A terminal's close question shows in the detached terminal window.
                 let elsewhere = |d: &&Dialog| self.term_win.is_some() && matches!(d, Dialog::CloseTerm { .. });
-                self.dialog.as_ref().filter(|d| !elsewhere(d)).map(|d| self.dialog_view(d))
+                self.ws.dialog.as_ref().filter(|d| !elsewhere(d)).map(|d| self.dialog_view(d))
             });
 
         // A divider being dragged with the software renderer.
-        let base = match self.split_ghost {
+        let base = match self.ws.split_ghost {
             Some(x) => {
                 let line = container(sized_space(2.0, Length::Fill)).style(filled(theme::c().accent));
                 stack![base, row![sized_space((x - 1.0).max(0.0), Length::Fill), line]].into()
@@ -129,7 +129,7 @@ impl App {
     /// to leave both panels room.
     pub(super) fn tree_width(&self) -> f32 {
         let max = (self.area_width() - 2.0 * SPLIT_W - 2.0 * MIN_PANEL).max(MIN_TREE);
-        self.tree.width.clamp(MIN_TREE, max).round()
+        self.ws.tree.width.clamp(MIN_TREE, max).round()
     }
 
     /// Window x where the panels start (right of the hotlist tree and its
@@ -146,14 +146,14 @@ impl App {
         }
         let room = (self.area_width() - self.panels_x() - SPLIT_W).max(1.0);
         let min = MIN_PANEL.min(room / 2.0);
-        (room * self.split).clamp(min, room - min).round()
+        (room * self.ws.split).clamp(min, room - min).round()
     }
 
     /// Moves the divider between the panels to window x.
     pub(super) fn drag_split_to(&mut self, x: f32) {
         let room = (self.area_width() - self.panels_x() - SPLIT_W).max(1.0);
-        self.split = (x - self.panels_x() - SPLIT_W / 2.0) / room;
-        self.split = self.left_width() / room;
+        self.ws.split = (x - self.panels_x() - SPLIT_W / 2.0) / room;
+        self.ws.split = self.left_width() / room;
     }
 
     /// Window x of the middle of the divider.
@@ -215,13 +215,13 @@ impl App {
         let shown = Columns::for_width(self.panel_width(side), &self.col_widths()).shown();
         let visible: Vec<usize> = (0..3).filter(|&i| shown[i]).collect();
         let Some(edge) = visible.iter().position(|&i| i == col) else { return };
-        self.column_drag = Some(ColumnDrag { side, visible, edge, x0: None, start: self.col_widths() });
+        self.ws.column_drag = Some(ColumnDrag { side, visible, edge, x0: None, start: self.col_widths() });
     }
 
     /// Mouse moved to window x while an edge is dragged: the edge follows
     /// the mouse (see `drag_edge`).
     pub(super) fn column_dragged(&mut self, x: f32) {
-        let Some(mut d) = self.column_drag.take() else { return };
+        let Some(mut d) = self.ws.column_drag.take() else { return };
         let x0 = *d.x0.get_or_insert(x);
         let width = self.panel_width(d.side);
         let shown = Columns::for_width(width, &d.start).shown();
@@ -229,11 +229,11 @@ impl App {
         // `start` is as drawn (zoomed); `columns` is kept unzoomed.
         let s = list_scale(self.panel_zoom);
         self.columns = drag_edge(d.start, &d.visible, d.edge, x - x0, spare).map(|w| w / s);
-        self.column_drag = Some(d);
+        self.ws.column_drag = Some(d);
     }
 
     pub(super) fn dragging(&self) -> bool {
-        self.drag.as_ref().is_some_and(|d| d.active)
+        self.ws.drag.as_ref().is_some_and(|d| d.active)
     }
 
     /// Floating "Copy 3 items → target" label next to the mouse.
@@ -241,8 +241,8 @@ impl App {
         let label = match self.tree_drag_text() {
             Some(label) => label,
             None => {
-                let drag = self.drag.as_ref().filter(|d| d.active)?;
-                let verb = if self.modifiers.shift() { "Move" } else { "Copy" };
+                let drag = self.ws.drag.as_ref().filter(|d| d.active)?;
+                let verb = if self.ws.modifiers.shift() { "Move" } else { "Copy" };
                 let what = describe(&drag.sources);
                 match self.drop_target(drag) {
                     _ if self.mouse_over_drop() => {
@@ -260,17 +260,17 @@ impl App {
         let tag = container(text(label).size(12)).padding([4, 8]).style(theme::drag_label);
         // Drawn at the cursor iced hands to `draw`, so it keeps up with the
         // mouse without a round trip through `update` and `view`.
-        Some(crate::follow::Follow::new(tag, self.mouse, Vector::new(14.0, 16.0)).into())
+        Some(crate::follow::Follow::new(tag, self.ws.mouse, Vector::new(14.0, 16.0)).into())
     }
 
     fn side_view(&self, side: usize) -> Element<'_, Message> {
-        if let Some(q) = self.quick_view.as_ref().filter(|q| q.side == side) {
+        if let Some(q) = self.ws.quick_view.as_ref().filter(|q| q.side == side) {
             return self.quick_view_view(q);
         }
         let panel = self.panel(side);
         let active = self.panel_focused(side);
         let drop_here = self
-            .drag
+            .ws.drag
             .as_ref()
             .is_some_and(|d| d.active && self.side_under_mouse() == side && self.drop_target(d).is_some())
             || self.tree_drop_side() == Some(side);
@@ -299,7 +299,7 @@ impl App {
     }
 
     fn tab_bar(&self, side: usize) -> Element<'_, Message> {
-        let s = &self.sides[side];
+        let s = &self.ws.sides[side];
         let closable = s.tabs.len() > 1;
         let tabs = Row::with_children(s.tabs.iter().enumerate().map(|(i, panel)| {
             let current = i == s.current;
@@ -454,7 +454,7 @@ impl App {
         let panel = self.panel(side);
         let active = self.panel_focused(side);
 
-        let content: Element<'_, Message> = match &self.path_edit {
+        let content: Element<'_, Message> = match &self.ws.path_edit {
             Some(edit) if edit.side == side => text_input("Path", &edit.text)
                 .id(path_input_id())
                 .on_input(Message::PathInput)
@@ -500,7 +500,7 @@ impl App {
                         .wrapping(Wrapping::None),
                 }.width(Length::Fill))
                 .push(
-                    self.git[side]
+                    self.ws.git[side]
                         .marks_for(&panel.path)
                         .and_then(|v| v.branch.as_deref())
                         .map(|b| text(format!("[{b}]")).size(13).color(theme::c().accent).wrapping(Wrapping::None)),
@@ -526,12 +526,12 @@ impl App {
     /// (kept on the selection by [`App::popup_snap`]).
     fn popup_list<'a>(&self, items: Column<'a, Message>) -> Element<'a, Message> {
         container(scrollbar::thin(items).id(super::hotlist::popup_list_id()))
-            .max_height((self.window_height - 200.0).max(120.0))
+            .max_height((self.ws.window_height - 200.0).max(120.0))
             .into()
     }
 
     fn suggestions_view(&self, side: usize) -> Option<Element<'_, Message>> {
-        let edit = self.path_edit.as_ref().filter(|e| e.side == side && !e.suggestions.is_empty())?;
+        let edit = self.ws.path_edit.as_ref().filter(|e| e.side == side && !e.suggestions.is_empty())?;
         let items = Column::with_children(edit.suggestions.iter().enumerate().map(|(i, path)| {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let mut content = Row::new().spacing(8).align_y(Alignment::Center);
@@ -547,7 +547,7 @@ impl App {
                 .into()
         }));
         const HINTS: &[theme::Hint] = &[(&["Tab"], "completes"), (&["\u{2191}\u{2193}"], "choose"), (&["Enter"], "go")];
-        let hint = theme::key_hints_row(HINTS, self.window_width - 60.0);
+        let hint = theme::key_hints_row(HINTS, self.ws.window_width - 60.0);
         let card = container(column![items, container(hint).padding([4, 8])])
             .padding(4)
             .width(Length::Fill)
@@ -560,12 +560,12 @@ impl App {
         const FILTER_EDIT: &[theme::Hint] =
             &[(&[], "type to filter"), (&["*.ext;"], "wildcards"), (&["Esc"], "clear")];
         const FILTER_SET: &[theme::Hint] = &[(&["Ctrl+S"], "edit"), (&["Esc"], "clear")];
-        if let Some(q) = self.quick_search.as_ref().filter(|q| q.side == side) {
+        if let Some(q) = self.ws.quick_search.as_ref().filter(|q| q.side == side) {
             return container(
                 row![
                     text("Find").size(12).color(theme::c().muted),
                     container(text(&q.text).size(12)).padding([1, 6]).style(theme::drag_label),
-                    theme::key_hints_row(QUICK, self.window_width / 2.0 - 140.0),
+                    theme::key_hints_row(QUICK, self.ws.window_width / 2.0 - 140.0),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -576,11 +576,11 @@ impl App {
             .style(filled(theme::c().header))
             .into();
         }
-        let editing = self.filter_edit == Some(side) && self.active == side;
+        let editing = self.ws.filter_edit == Some(side) && self.ws.active == side;
         if editing || !panel.filter().is_empty() {
             let shown = panel.entries.iter().filter(|e| !e.is_parent()).count();
             let all = panel.unfiltered_len() - panel.entries.iter().filter(|e| e.is_parent()).count();
-            let hint = theme::key_hints_row(if editing { FILTER_EDIT } else { FILTER_SET }, self.window_width / 2.0 - 220.0);
+            let hint = theme::key_hints_row(if editing { FILTER_EDIT } else { FILTER_SET }, self.ws.window_width / 2.0 - 220.0);
             return container(
                 row![
                     text("Filter").size(12).color(theme::c().muted),
@@ -683,7 +683,7 @@ impl App {
         if self.dragging() {
             area = area.on_exit(Message::HoverEnd(side));
         }
-        if self.sweep.is_some() {
+        if self.ws.sweep.is_some() {
             area = area.on_move(move |p| Message::SweepMove(side, p.y));
         }
         area.into()
@@ -694,7 +694,7 @@ impl App {
         let panel = self.panel(side);
         let row_h = self.row_h();
         responsive(move |size| {
-            self.list_h[side].set(size.height);
+            self.ws.list_h[side].set(size.height);
             let rows = ((size.height / row_h).floor() as usize).max(1);
             let len = panel.entries.len();
             let start = panel.view_start(rows);
@@ -737,7 +737,7 @@ impl App {
 
         let (stem, ext) = entry.split_name();
         // Narrow panels ellipsize the name instead of just clipping it.
-        let git_w = if self.git[side].marks_for(&panel.path).is_some_and(|v| v.branch.is_some()) { 9.0 + 10.0 } else { 0.0 };
+        let git_w = if self.ws.git[side].marks_for(&panel.path).is_some_and(|v| v.branch.is_some()) { 9.0 + 10.0 } else { 0.0 };
         let room = Columns::name_room(self.panel_width(side), &widths, cols.shown()) - git_w;
         // One char of slack so a name never runs under the next column.
         let name_chars = ((room / (text_size * NAME_CHAR_WIDTH)) as usize).saturating_sub(1).max(4);
@@ -763,7 +763,7 @@ impl App {
         };
 
         // While renaming, the name and extension columns become one input.
-        let renaming = self.rename.as_ref().filter(|r| r.side == side && r.src == entry.path);
+        let renaming = self.ws.rename.as_ref().filter(|r| r.side == side && r.src == entry.path);
         // Icon, name and extension: a press there clicks (and can drag the
         // files); elsewhere on the row it starts a selecting sweep.
         let name = Row::new().push(icon);
@@ -800,7 +800,7 @@ impl App {
             .on_press(Message::Click(side, index));
         let mut content = Row::new().push(name);
         // Git status letter; every row of a work tree folder reserves the room.
-        if let Some(view) = self.git[side].marks_for(&panel.path).filter(|v| v.branch.is_some()) {
+        if let Some(view) = self.ws.git[side].marks_for(&panel.path).filter(|v| v.branch.is_some()) {
             content = content.push(match view.marks.get(entry.name.as_str()) {
                 Some(&letter) => Element::from(
                     text(letter.to_string())
@@ -826,8 +826,8 @@ impl App {
             .height(row_h)
             .align_y(Alignment::Center);
 
-        let drop_target = self.drag.as_ref().is_some_and(|d| {
-            d.active && self.hover == Some((side, index)) && entry.is_dir() && !d.sources.contains(&entry.path)
+        let drop_target = self.ws.drag.as_ref().is_some_and(|d| {
+            d.active && self.ws.hover == Some((side, index)) && entry.is_dir() && !d.sources.contains(&entry.path)
         });
         let background = if drop_target {
             theme::c().drop
@@ -851,7 +851,7 @@ impl App {
         .on_right_press(Message::RightPress(side, index));
         // Hover only matters for drop targets and sweeps; skipping it
         // otherwise avoids a re-render every time the mouse crosses a row.
-        if self.dragging() || self.sweep.is_some() {
+        if self.dragging() || self.ws.sweep.is_some() {
             area = area.on_enter(Message::Hover(side, index));
         }
         // Off the last row into the empty space below: drop into the panel's folder, not that row.
@@ -948,14 +948,14 @@ impl App {
             Dialog::Hotlist(menu) => return self.hotlist_view(menu),
             Dialog::History { selected } => return self.history_view(*selected),
             Dialog::Palette(palette) => return self.palette_view(palette),
-            Dialog::Compare { opts } => return compare_view(opts, self.dialog_focus.unwrap_or(1)),
+            Dialog::Compare { opts } => return compare_view(opts, self.ws.dialog_focus.unwrap_or(1)),
             Dialog::Update(d) => return self.update_view(d),
             Dialog::Checksum(d) => return self.checksum_view(d),
             Dialog::Attrib(d) => return self.attrib_view(d),
             Dialog::ShareLogin(d) => return self.share_view(d),
             Dialog::Pack(d) => return self.pack_view(d),
             Dialog::HotEdit { dir, name, comment, .. } => {
-                return self.hot_edit_view(dir, name, comment, self.dialog_focus.unwrap_or(1));
+                return self.hot_edit_view(dir, name, comment, self.ws.dialog_focus.unwrap_or(1));
             }
             _ => {}
         }
@@ -1071,12 +1071,12 @@ impl App {
         // so a long path stays on one line and its end (the folder) shows.
         let place = match dialog {
             Dialog::MakeDir { .. } | Dialog::EditNew { .. } => {
-                Some(rc_core::remote::display(&self.panel(self.active).path).to_string())
+                Some(rc_core::remote::display(&self.panel(self.ws.active).path).to_string())
             }
             _ => None,
         };
 
-        let focus = self.dialog_focus.unwrap_or(1);
+        let focus = self.ws.dialog_focus.unwrap_or(1);
         let mut content = column![text(title).size(16), text(body).size(13).color(theme::c().muted)].spacing(12);
         if let Some(place) = place {
             let line = text(elide_path(&place, DIALOG_PATH_CHARS)).size(13).wrapping(Wrapping::None);
@@ -1131,7 +1131,7 @@ impl App {
     fn hotlist_view(&self, menu: &hotlist::HotlistMenu) -> Element<'_, Message> {
         use crate::hotlist::{self as hl, HotItem};
         let selected = menu.selected;
-        let here = &self.panel(self.active).path;
+        let here = &self.panel(self.ws.active).path;
         let entries = hl::menu(&self.hotlist, &menu.at);
         let row_button = |content: Row<'static, Message>, i: usize| {
             mouse_area(
@@ -1219,7 +1219,7 @@ impl App {
     }
 
     fn history_view(&self, selected: usize) -> Element<'_, Message> {
-        let (list, current) = self.panel(self.active).history();
+        let (list, current) = self.panel(self.ws.active).history();
         let mut items = Column::new();
         for (i, path) in list.iter().enumerate() {
             let name = rc_core::vfs::folder_label(path);
@@ -1309,10 +1309,10 @@ impl App {
         let (hint, hint_w) = if self.config.show_fkeys {
             (None, 0.0)
         } else {
-            let (line, w) = self.key_hints(self.window_width * 0.45 - 20.0);
+            let (line, w) = self.key_hints(self.ws.window_width * 0.45 - 20.0);
             if w > 0.0 { (Some(line), w + 16.0) } else { (None, 0.0) }
         };
-        let room = ((self.window_width - 20.0 - hint_w) / CHAR_W).max(0.0) as usize;
+        let room = ((self.ws.window_width - 20.0 - hint_w) / CHAR_W).max(0.0) as usize;
         let ellipsize = |msg: &str| -> String {
             if msg.chars().count() <= room {
                 msg.to_string()
@@ -1339,7 +1339,7 @@ impl App {
             }
             None => text(""),
         };
-        let tip_w = (self.window_width - 40.0).clamp(200.0, 720.0);
+        let tip_w = (self.ws.window_width - 40.0).clamp(200.0, 720.0);
         let with_tip = |el: Element<'static, Message>| -> Element<'static, Message> {
             match full_msg {
                 Some(msg) => tooltip(

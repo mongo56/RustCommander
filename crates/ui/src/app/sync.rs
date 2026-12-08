@@ -241,33 +241,33 @@ impl App {
             note: None,
             confirm: false,
         };
-        self.screen = Some(Screen::Sync(Box::new(tool)));
+        self.ws.screen = Some(Screen::Sync(Box::new(tool)));
         self.start_sync_compare()
     }
 
     fn close_sync(&mut self) {
-        if let Some(mut t) = self.screen.take_sync() {
+        if let Some(mut t) = self.ws.screen.take_sync() {
             t.stop();
         }
     }
 
     /// Writes the tool's mode and options to `config.toml` `[sync]`.
     fn save_sync_options(&mut self) {
-        let Some(t) = self.screen.sync_mut() else { return };
+        let Some(t) = self.ws.screen.sync_mut() else { return };
         let state = t.state();
         let result = crate::config::write(&[crate::config::Edit::Sync(state)]).and_then(|()| self.reload_config());
-        if let (Err(e), Some(t)) = (result, self.screen.sync_mut()) {
+        if let (Err(e), Some(t)) = (result, self.ws.screen.sync_mut()) {
             t.note = Some((format!("Options not saved: {e}"), Tone::Error));
         }
     }
 
     fn sync_rows(&self) -> usize {
-        ((self.window_height - SYNC_CHROME_H) / ROW_H).floor().max(1.0) as usize
+        ((self.ws.window_height - SYNC_CHROME_H) / ROW_H).floor().max(1.0) as usize
     }
 
     fn sync_move(&mut self, delta: isize) {
         let rows = self.sync_rows();
-        let Some(t) = self.screen.sync_mut() else { return };
+        let Some(t) = self.ws.screen.sync_mut() else { return };
         let max = t.visible.len().saturating_sub(1);
         t.cursor = t.cursor.saturating_add_signed(delta).min(max);
         t.top = visible_start(t.top, t.cursor, rows, t.visible.len());
@@ -277,7 +277,7 @@ impl App {
         self.next_listing += 1;
         let seq = self.next_listing;
         let hidden = self.panel(0).show_hidden && self.panel(1).show_hidden;
-        let Some(t) = self.screen.sync_mut() else { return Task::none() };
+        let Some(t) = self.ws.screen.sync_mut() else { return Task::none() };
         t.stop();
         let cancel = Arc::new(AtomicBool::new(false));
         t.running = Some(cancel.clone());
@@ -310,7 +310,7 @@ impl App {
     }
 
     pub(super) fn sync_update(&mut self, msg: SyncMsg) -> Task<Message> {
-        let Some(t) = self.screen.sync_mut() else { return Task::none() };
+        let Some(t) = self.ws.screen.sync_mut() else { return Task::none() };
         // While the confirmation shows, only its answers count.
         if t.confirm && !matches!(msg, SyncMsg::Confirm | SyncMsg::Back | SyncMsg::Close | SyncMsg::Progress(..)) {
             return Task::none();
@@ -437,13 +437,13 @@ impl App {
     /// a job that is cancelled or has errors stops the rest.
     fn sync_run(&mut self) -> Task<Message> {
         if self.sync_chain.is_some() {
-            if let Some(t) = self.screen.sync_mut() {
+            if let Some(t) = self.ws.screen.sync_mut() {
                 t.confirm = false;
                 t.note = Some(("A synchronization is still running: wait for it to finish".into(), Tone::Error));
             }
             return Task::none();
         }
-        let Some(t) = self.screen.take_sync() else { return Task::none() };
+        let Some(t) = self.ws.screen.take_sync() else { return Task::none() };
         let plan = sync::plan(&t.rows, &t.actions);
         let (left, right) = (t.left.clone(), t.right.clone());
         // Deletions stay inside the synchronized folders.
@@ -493,10 +493,10 @@ impl App {
             return Task::none();
         }
         if outcome.cancelled || !outcome.errors.is_empty() {
-            let msg = self.status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+            let msg = self.ws.status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
             let why = if outcome.cancelled { "cancelled" } else { "errors" };
             let text = format!("{msg} \u{b7} synchronization stopped ({why}): {} later step(s) not run", rest.len());
-            self.status = Some((text, Tone::Error));
+            self.ws.status = Some((text, Tone::Error));
             return Task::none();
         }
         let (job, title) = rest.remove(0);
@@ -526,7 +526,7 @@ impl App {
 
     pub(super) fn sync_key(&mut self, named: Option<Named>, key: &keyboard::Key, mods: keyboard::Modifiers) -> Task<Message> {
         let page = self.sync_rows().saturating_sub(1).max(1) as isize;
-        let Some(t) = self.screen.sync_mut() else { return Task::none() };
+        let Some(t) = self.ws.screen.sync_mut() else { return Task::none() };
         if t.confirm {
             let msg = match named {
                 Some(Named::Escape) => SyncMsg::Back,
@@ -782,7 +782,7 @@ impl App {
         };
         const HINTS: &[theme::Hint] = &[(&["Esc"], "close"), (&["Ctrl+R"], "compare")];
         let left: Element<'a, Message> = if note.is_empty() {
-            theme::key_hints_row(HINTS, self.window_width - 400.0)
+            theme::key_hints_row(HINTS, self.ws.window_width - 400.0)
         } else {
             text(note).size(12).color(color).wrapping(Wrapping::None).into()
         };

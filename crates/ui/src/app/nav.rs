@@ -33,7 +33,7 @@ impl App {
     fn list_briefly(&mut self, path: PathBuf) {
         self.next_listing += 1;
         let seq = self.next_listing;
-        self.listings.insert(path.clone(), seq);
+        self.ws.listings.insert(path.clone(), seq);
         let dir = path.clone();
         match wait_briefly(move || vfs::list(&dir, true).map_err(|e| e.to_string())) {
             Ok(result) => self.apply_listing(path, seq, result),
@@ -48,9 +48,9 @@ impl App {
     /// folder is listed, else once the listing arrives.
     pub(super) fn focus_after_reload(&mut self, side: usize, name: &str) {
         let path = self.panel(side).path.clone();
-        if self.listings.contains_key(&path) {
-            self.focus_after_listing.retain(|(p, _)| *p != path);
-            self.focus_after_listing.push((path, name.to_string()));
+        if self.ws.listings.contains_key(&path) {
+            self.ws.focus_after_listing.retain(|(p, _)| *p != path);
+            self.ws.focus_after_listing.push((path, name.to_string()));
         } else {
             self.panel_mut(side).focus(name);
         }
@@ -59,7 +59,7 @@ impl App {
     /// The folder of `side` can't be listed any more: it may be gone, so walk
     /// up to something that exists (on a worker: the disk may be slow).
     fn folder_unreadable(&mut self, side: usize, error: String) {
-        self.nav[side] = None;
+        self.ws.nav[side] = None;
         // On a server: a vanished folder goes up there; a lost connection
         // just says so.
         let path = self.panel(side).path.clone();
@@ -96,7 +96,7 @@ impl App {
         }
         // Walk up as a restored tab does: the folder, else its closest
         // parent that can be listed.
-        if !self.restoring.insert(path.clone()) {
+        if !self.ws.restoring.insert(path.clone()) {
             return;
         }
         let task = Task::perform(
@@ -126,7 +126,7 @@ impl App {
             self.info("Both panels show the same folder");
             return Task::none();
         }
-        if let Some((cancel, ..)) = self.comparing.take() {
+        if let Some((cancel, ..)) = self.ws.comparing.take() {
             cancel.store(true, Ordering::Relaxed);
         }
         let opts = CompareOptions { show_hidden: self.panel(0).show_hidden && self.panel(1).show_hidden, ..self.compare_opts };
@@ -143,7 +143,7 @@ impl App {
         }
         let (left, right) = (self.panel(0).entries.clone(), self.panel(1).entries.clone());
         let cancel = Arc::new(AtomicBool::new(false));
-        self.comparing = Some((cancel.clone(), self.panel(0).path.clone(), self.panel(1).path.clone()));
+        self.ws.comparing = Some((cancel.clone(), self.panel(0).path.clone(), self.panel(1).path.clone()));
         self.info("Comparing\u{2026} (Esc cancels)");
         let (tx, rx) = iced::futures::channel::oneshot::channel();
         std::thread::spawn(move || {
@@ -165,7 +165,7 @@ impl App {
         };
         self.panel_mut(0).set_selection(diff.left);
         self.panel_mut(1).set_selection(diff.right);
-        self.status = Some(msg);
+        self.ws.status = Some(msg);
     }
 
     /// Counts the sizes of folders `names` of `side`'s folder on a worker
@@ -183,7 +183,7 @@ impl App {
         }
         let dir = panel.path.clone();
         let cancel = Arc::new(AtomicBool::new(false));
-        self.counts.push((dir.clone(), cancel.clone()));
+        self.ws.counts.push((dir.clone(), cancel.clone()));
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
             for name in names {
@@ -205,8 +205,9 @@ impl App {
     /// Stops counts whose folder no panel shows any more and forgets
     /// finished ones (their thread dropped its flag).
     pub(in crate::app) fn prune_counts(&mut self) {
-        let shown: Vec<&Path> = self.sides.iter().flat_map(|s| s.tabs.iter()).map(|p| p.path.as_path()).collect();
-        self.counts.retain(|(dir, cancel)| {
+        let ws = &mut *self.ws;
+        let shown: Vec<&Path> = ws.sides.iter().flat_map(|s| s.tabs.iter()).map(|p| p.path.as_path()).collect();
+        ws.counts.retain(|(dir, cancel)| {
             let keep = Arc::strong_count(cancel) > 1 && shown.contains(&dir.as_path());
             if !keep {
                 cancel.store(true, Ordering::Relaxed);
@@ -217,10 +218,10 @@ impl App {
 
     /// Esc: stops all folder size counts.
     pub(in crate::app) fn cancel_counts(&mut self) {
-        for (_, cancel) in self.counts.drain(..) {
+        for (_, cancel) in self.ws.counts.drain(..) {
             cancel.store(true, Ordering::Relaxed);
         }
-        for panel in self.sides.iter_mut().flat_map(|s| s.tabs.iter_mut()) {
+        for panel in self.ws.sides.iter_mut().flat_map(|s| s.tabs.iter_mut()) {
             panel.drop_pending_dir_sizes();
         }
     }
@@ -230,7 +231,7 @@ impl App {
     pub(in crate::app) fn list_in_background(&mut self, path: PathBuf) -> Task<Message> {
         self.next_listing += 1;
         let seq = self.next_listing;
-        self.listings.insert(path.clone(), seq);
+        self.ws.listings.insert(path.clone(), seq);
         Task::perform(
             async move {
                 let (tx, rx) = iced::futures::channel::oneshot::channel();
@@ -257,7 +258,7 @@ impl App {
     /// with the cursor on it.
     pub(in crate::app) fn start_nav_to(&mut self, side: usize, nav: Nav, file_ok: bool) -> Task<Message> {
         use std::sync::mpsc;
-        self.nav[side] = None;
+        self.ws.nav[side] = None;
         let Some(path) = self.panel(side).nav_target(&nav) else { return Task::none() };
         self.next_listing += 1;
         let seq = self.next_listing;
@@ -271,7 +272,7 @@ impl App {
             Ok(result) => self.finish_nav(side, nav, result),
             Err(mpsc::RecvTimeoutError::Disconnected) => self.finish_nav(side, nav, failed()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.nav[side] = Some(PendingNav { seq, tab: self.sides[side].current, nav, path });
+                self.ws.nav[side] = Some(PendingNav { seq, tab: self.ws.sides[side].current, nav, path });
                 Task::perform(
                     async move {
                         // Hand the blocking receive to a thread of its own.
@@ -314,7 +315,7 @@ impl App {
                 Task::none()
             }
             Ok(Listed { file: None, entries }) => {
-                self.share_retry = None;
+                self.ws.share_retry = None;
                 let was_network = vfs::is_network(&self.panel(side).path);
                 self.panel_mut(side).arrive(&nav, entries);
                 self.after_change();
@@ -324,12 +325,12 @@ impl App {
                 }
                 // Entering an encrypted archive asks for its password.
                 let path = self.panel(side).path.clone();
-                if self.dialog.is_none() && vfs::needs_password(&path) {
+                if self.ws.dialog.is_none() && vfs::needs_password(&path) {
                     return self.ask_password(path, None);
                 }
                 Task::batch([remote_space(&path), self.refresh_drive_icon(&path)])
             }
-            Err(e) if e.contains(vfs::PASSWORD_REQUIRED) && self.dialog.is_none() => {
+            Err(e) if e.contains(vfs::PASSWORD_REQUIRED) && self.ws.dialog.is_none() => {
                 match self.panel(side).nav_target(&nav) {
                     Some(target) => self.ask_password(target, Some(side)),
                     None => {
@@ -349,15 +350,15 @@ impl App {
 
     /// Target of the navigation `side` is waiting for, if any.
     pub(super) fn pending_nav(&self, side: usize) -> Option<&Path> {
-        self.nav[side].as_ref().map(|p| p.path.as_path())
+        self.ws.nav[side].as_ref().map(|p| p.path.as_path())
     }
 
     pub(in crate::app) fn apply_listing(&mut self, path: PathBuf, seq: u64, result: Result<Vec<Entry>, String>) {
         // A newer listing of this folder is on its way.
-        if self.listings.get(&path) != Some(&seq) {
+        if self.ws.listings.get(&path) != Some(&seq) {
             return;
         }
-        self.listings.remove(&path);
+        self.ws.listings.remove(&path);
         for side in 0..2 {
             if self.panel(side).path != path {
                 continue;
@@ -370,7 +371,7 @@ impl App {
         if result.is_ok() {
             self.focus_new_item(&path);
             let wanted: Vec<String> = self
-                .focus_after_listing
+                .ws.focus_after_listing
                 .iter()
                 .filter(|(p, _)| *p == path)
                 .map(|(_, n)| n.clone())
@@ -383,7 +384,7 @@ impl App {
                 }
             }
         }
-        self.focus_after_listing.retain(|(p, _)| *p != path);
+        self.ws.focus_after_listing.retain(|(p, _)| *p != path);
         self.after_change();
     }
 
@@ -392,10 +393,10 @@ impl App {
     /// the cursor not moved by the user meanwhile). The wait ends after one
     /// new item, several, a moved cursor, another folder or the deadline.
     fn focus_new_item(&mut self, path: &Path) {
-        let Some(wait) = &self.focus_new else { return };
+        let Some(wait) = &self.ws.focus_new else { return };
         let panel = self.panel(wait.side);
         if panel.path != wait.folder || Instant::now() > wait.deadline {
-            self.focus_new = None;
+            self.ws.focus_new = None;
             return;
         }
         if wait.folder != path {
@@ -408,7 +409,7 @@ impl App {
         let new = single_new(&wait.before, &after).map(|n| n.to_string_lossy().into_owned());
         let unmoved = panel.current().map(|e| &e.name) == wait.cursor.as_ref();
         let side = wait.side;
-        self.focus_new = None;
+        self.ws.focus_new = None;
         if let (Some(name), true) = (new, unmoved) {
             self.panel_mut(side).focus(&name);
         }
@@ -419,11 +420,11 @@ impl App {
     /// one listing.
     pub(in crate::app) fn restore_tabs(&mut self) -> Task<Message> {
         let visible = (0..2).map(|side| self.panel(side).path.clone());
-        let all = self.sides.iter().flat_map(|s| s.tabs.iter().map(|t| t.path.clone()));
+        let all = self.ws.sides.iter().flat_map(|s| s.tabs.iter().map(|t| t.path.clone()));
         let paths: Vec<PathBuf> = visible.chain(all).collect();
         let mut tasks = Vec::new();
         for path in paths {
-            if !self.restoring.insert(path.clone()) {
+            if !self.ws.restoring.insert(path.clone()) {
                 continue;
             }
             tasks.push(Task::perform(
@@ -445,13 +446,13 @@ impl App {
     /// Fills the tabs still on `path` (the user may have moved on) with its
     /// listing; a folder that is gone gives way to its closest parent.
     pub(in crate::app) fn tab_restored(&mut self, path: PathBuf, result: Result<(PathBuf, Vec<Entry>), String>) {
-        if !self.restoring.remove(&path) {
+        if !self.ws.restoring.remove(&path) {
             return;
         }
         crate::startup::mark(&format!("tab listed: {}", path.display()));
         match result {
             Ok((found, entries)) => {
-                for tab in self.sides.iter_mut().flat_map(|s| s.tabs.iter_mut()).filter(|t| t.path == path) {
+                for tab in self.ws.sides.iter_mut().flat_map(|s| s.tabs.iter_mut()).filter(|t| t.path == path) {
                     tab.path = found.clone();
                     tab.apply_listing(entries.clone());
                 }
@@ -463,6 +464,6 @@ impl App {
 
     /// Whether the visible tab of `side` waits for its startup listing.
     pub(super) fn restoring(&self, side: usize) -> bool {
-        self.restoring.contains(&self.panel(side).path)
+        self.ws.restoring.contains(&self.panel(side).path)
     }
 }

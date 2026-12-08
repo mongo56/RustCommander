@@ -151,7 +151,7 @@ fn start(seq: u64, jobs: Vec<Job>, cancel: Arc<AtomicBool>) -> iced::futures::ch
 
 impl App {
     fn checksum_dialog(&mut self) -> Option<&mut ChecksumDialog> {
-        match &mut self.dialog {
+        match &mut self.ws.dialog {
             Some(Dialog::Checksum(d)) => Some(d),
             _ => None,
         }
@@ -168,14 +168,14 @@ impl App {
         let name = jobs.first().map(|j| j.name.clone()).unwrap_or_default();
         let rx = start(seq, jobs, cancel.clone());
         let stage = Stage::Running { seq, file: 0, name, bytes: 0, total, _cancel: CancelOnDrop(cancel) };
-        self.dialog = Some(Dialog::Checksum(ChecksumDialog { verify, side, base, count, stage, focus: None }));
-        self.dialog_focus = None;
+        self.ws.dialog = Some(Dialog::Checksum(ChecksumDialog { verify, side, base, count, stage, focus: None }));
+        self.ws.dialog_focus = None;
         Task::run(rx, Message::Checksum)
     }
 
     /// `cm_CalcChecksum`: SHA-256 of the selected files (or the cursor file).
     pub(super) fn calc_checksum(&mut self) -> Task<Message> {
-        let side = self.active;
+        let side = self.ws.active;
         let panel = self.panel(side);
         if vfs::is_virtual(&panel.path) {
             self.info("Checksums work on local files only, not in an archive or on a server");
@@ -197,7 +197,7 @@ impl App {
 
     /// `cm_VerifyChecksum`: checks the files listed in the `.sha256` file under the cursor.
     pub(super) fn verify_checksum(&mut self) -> Task<Message> {
-        let side = self.active;
+        let side = self.ws.active;
         let panel = self.panel(side);
         if vfs::is_virtual(&panel.path) {
             self.info("Checksums work on local files only, not in an archive or on a server");
@@ -245,7 +245,7 @@ impl App {
                 d.focus = None;
                 match results {
                     None => {
-                        self.dialog = None;
+                        self.ws.dialog = None;
                         self.info("Checksum cancelled");
                     }
                     Some(results) if d.verify => d.stage = Stage::Verified(results),
@@ -268,7 +268,7 @@ impl App {
             Action::Close => {
                 // Dropping a running stage cancels the worker.
                 let running = matches!(d.stage, Stage::Running { .. });
-                self.dialog = None;
+                self.ws.dialog = None;
                 if running {
                     self.info("Checksum cancelled");
                 }
@@ -302,7 +302,7 @@ impl App {
                 let (side, base) = (d.side, d.base.clone());
                 match std::fs::write(&path, text) {
                     Ok(()) => {
-                        self.dialog = None;
+                        self.ws.dialog = None;
                         self.success(format!("Saved {name}"));
                         if self.panel(side).path == base {
                             let panel = self.panel_mut(side);

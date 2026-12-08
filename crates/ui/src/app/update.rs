@@ -102,7 +102,7 @@ impl App {
     /// `cm_CheckForUpdates`: opens the dialog and checks.
     pub(super) fn check_for_updates(&mut self) -> Task<Message> {
         self.leave_edits();
-        self.dialog = Some(Dialog::Update(UpdateDialog::new(Stage::Checking)));
+        self.ws.dialog = Some(Dialog::Update(UpdateDialog::new(Stage::Checking)));
         check_task(true)
     }
 
@@ -116,7 +116,7 @@ impl App {
     }
 
     fn update_dialog(&mut self) -> Option<&mut UpdateDialog> {
-        match &mut self.dialog {
+        match &mut self.ws.dialog {
             Some(Dialog::Update(d)) => Some(d),
             _ => None,
         }
@@ -156,7 +156,7 @@ impl App {
             UpdateMsg::OpenNotice => {
                 if let Some((_, release)) = self.update_notice.clone() {
                     self.leave_edits();
-                    self.dialog = Some(Dialog::Update(UpdateDialog::new(Self::offer_stage(release))));
+                    self.ws.dialog = Some(Dialog::Update(UpdateDialog::new(Self::offer_stage(release))));
                 }
             }
             UpdateMsg::Button(i) => {
@@ -184,7 +184,7 @@ impl App {
         match action {
             Action::Close | Action::CancelDownload => {
                 // Dropping a download's stage cancels it.
-                self.dialog = None;
+                self.ws.dialog = None;
                 if action == Action::CancelDownload {
                     self.info("Update download cancelled");
                 }
@@ -195,15 +195,15 @@ impl App {
                     self.info(format!("Version {version} skipped; Check for updates still offers it"));
                     self.skipped_update = Some(version);
                     self.update_notice = None;
-                    self.dialog = None;
+                    self.ws.dialog = None;
                     self.save_session();
                 }
             }
             Action::OpenPage => {
                 if let Stage::Available { release, .. } = &d.stage {
                     let page = release.page.clone();
-                    self.dialog = None;
-                    self.status = Some(match rc_platform::open_default(Path::new(&page)) {
+                    self.ws.dialog = None;
+                    self.ws.status = Some(match rc_platform::open_default(Path::new(&page)) {
                         Ok(()) => (format!("Opened {page}"), Tone::Success),
                         Err(e) => (format!("Can't open {page}: {e}"), Tone::Error),
                     });
@@ -259,14 +259,14 @@ impl App {
         let Some(d) = self.update_dialog() else { return Task::none() };
         d.focus = None;
         match result {
-            Ok(None) => self.dialog = None,
+            Ok(None) => self.ws.dialog = None,
             Err(e) => d.stage = Stage::Failed(e),
             Ok(Some(_)) if jobs_running => {
                 d.stage = Stage::Failed("File jobs are still running. Try again when they are done.".into());
             }
             Ok(Some(path)) => match rc_platform::run_program(&path, up::INSTALLER_ARGS) {
                 Ok(()) => {
-                    self.dialog = None;
+                    self.ws.dialog = None;
                     self.success("Installing the update\u{2026}");
                     return self.quit();
                 }
@@ -376,13 +376,13 @@ impl App {
 
     /// The status line's message: the status, else the update notice.
     pub(super) fn status_line(&self) -> Option<(String, Tone)> {
-        self.status.clone().or_else(|| self.update_notice.as_ref().map(|(n, _)| (n.clone(), Tone::Success)))
+        self.ws.status.clone().or_else(|| self.update_notice.as_ref().map(|(n, _)| (n.clone(), Tone::Success)))
     }
 
     /// The status line, clickable while it shows the update notice.
     pub(super) fn status_clickable<'a>(&self, status: Element<'a, Message>) -> Element<'a, Message> {
         let notice = self.update_notice.as_ref().map(|(n, _)| n);
-        if notice.is_some() && self.status.as_ref().is_none_or(|(s, _)| Some(s) == notice) {
+        if notice.is_some() && self.ws.status.as_ref().is_none_or(|(s, _)| Some(s) == notice) {
             mouse_area(status).on_press(Message::Update(UpdateMsg::OpenNotice)).interaction(iced::mouse::Interaction::Pointer).into()
         } else {
             status

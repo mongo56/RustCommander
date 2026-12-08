@@ -6,16 +6,16 @@ impl App {
     #[allow(clippy::unit_arg)] // `Ok(panel.move_cursor(..))` reads better here
     pub(in crate::app) fn run(&mut self, cmd: Command) -> Task<Message> {
         use Command::*;
-        self.status = None;
-        self.quick_search = None;
+        self.ws.status = None;
+        self.ws.quick_search = None;
         // With the tree focused, commands act on the last active panel as if
         // it had the focus; ones that need typing there move the focus.
         if self.tree_focused() && hotlist_tree::takes_focus(cmd) {
-            self.tree.focused = false;
+            self.ws.tree.focused = false;
         }
-        let rows = self.panel_rows(self.active);
+        let rows = self.panel_rows(self.ws.active);
         let page = rows.saturating_sub(1).max(1) as isize;
-        let active = self.active;
+        let active = self.ws.active;
         let other = 1 - active;
         if self.left_hidden() && matches!(cmd, CompareDirs | CompareDirsOptions | CompareFiles | SyncOtherPanel | SyncFolders) {
             self.info("The left panel is hidden: show it first (Show left button / command)");
@@ -100,9 +100,9 @@ impl App {
             }
             SwitchPanel => {
                 // Quick view keeps the focus off the preview (only the tree takes it).
-                if self.quick_view.is_some() {
+                if self.ws.quick_view.is_some() {
                     if self.tree_visible() {
-                        self.tree.focused = !self.tree.focused;
+                        self.ws.tree.focused = !self.ws.tree.focused;
                     }
                     return Task::none();
                 }
@@ -151,7 +151,7 @@ impl App {
                     TerminalZoomOut => Some(-1),
                     _ => None,
                 };
-                if self.screen.is_some() || self.drop_keys_term().is_some() {
+                if self.ws.screen.is_some() || self.drop_keys_term().is_some() {
                     return self.zoom_term(None, step);
                 }
                 self.zoom_panels(step);
@@ -202,17 +202,17 @@ impl App {
                 if paths.is_empty() {
                     return Task::none();
                 }
-                self.dialog = Some(Dialog::Delete { paths, to_trash: cmd == Delete });
-                self.dialog_focus = None;
+                self.ws.dialog = Some(Dialog::Delete { paths, to_trash: cmd == Delete });
+                self.ws.dialog_focus = None;
                 return Task::none();
             }
             NewTab => {
                 let path = self.panel(active).path.clone();
                 return self.open_tab(active, path, true);
             }
-            CloseTab => return self.close_tab(active, self.sides[active].current),
+            CloseTab => return self.close_tab(active, self.ws.sides[active].current),
             NextTab | PrevTab => {
-                let s = &self.sides[active];
+                let s = &self.ws.sides[active];
                 let n = s.tabs.len();
                 let next = if cmd == NextTab { (s.current + 1) % n } else { (s.current + n - 1) % n };
                 return self.select_tab(active, next);
@@ -236,11 +236,11 @@ impl App {
             Network => return self.open_network(active),
             Devices => return self.open_devices(active),
             QuickFilter => {
-                if self.filter_edit == Some(active) {
-                    self.filter_edit = None;
+                if self.ws.filter_edit == Some(active) {
+                    self.ws.filter_edit = None;
                 } else {
                     self.leave_edits();
-                    self.filter_edit = Some(active);
+                    self.ws.filter_edit = Some(active);
                 }
                 return Task::none();
             }
@@ -258,8 +258,8 @@ impl App {
             }
             CompareDirs => return self.compare_dirs(),
             CompareDirsOptions => {
-                self.dialog = Some(Dialog::Compare { opts: self.compare_opts });
-                self.dialog_focus = None;
+                self.ws.dialog = Some(Dialog::Compare { opts: self.compare_opts });
+                self.ws.dialog_focus = None;
                 return Task::none();
             }
             CountDirSizes => {
@@ -299,17 +299,17 @@ impl App {
         }
 
         if cmd == DeselectAll {
-            if let Some((cancel, ..)) = self.comparing.take() {
+            if let Some((cancel, ..)) = self.ws.comparing.take() {
                 cancel.store(true, Ordering::Relaxed);
                 self.info("Compare cancelled");
             }
-            if let Some(b) = self.branching.take() {
+            if let Some(b) = self.ws.branching.take() {
                 b.stop();
                 self.info("Listing cancelled");
             }
             self.cancel_counts();
         }
-        let extend = self.modifiers.shift();
+        let extend = self.ws.modifiers.shift();
         let panel = self.panel_mut(active);
 
         // Enter on a file: open it (or mount a disk image). Handled before

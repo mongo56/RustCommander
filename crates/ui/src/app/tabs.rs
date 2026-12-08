@@ -6,10 +6,10 @@ impl App {
     /// Ends an in-place rename (keeping the new name), path editing and
     /// quick search — e.g. when the user clicks elsewhere.
     pub(in crate::app) fn leave_edits(&mut self) {
-        self.path_edit = None;
-        self.quick_search = None;
-        self.filter_edit = None;
-        if self.rename.is_some() {
+        self.ws.path_edit = None;
+        self.ws.quick_search = None;
+        self.ws.filter_edit = None;
+        if self.ws.rename.is_some() {
             self.commit_rename();
         }
         self.tree_leave_naming();
@@ -30,13 +30,13 @@ impl App {
                 Err(later) => Task::perform(later, move |result| Message::BackgroundTab(side, path.clone(), result)),
             };
         }
-        self.nav[side] = None;
+        self.ws.nav[side] = None;
         let panel = self.panel(side).clone();
         let same = panel.path == path;
-        let s = &mut self.sides[side];
+        let s = &mut self.ws.sides[side];
         s.tabs.insert(s.current + 1, panel);
         s.current += 1;
-        self.active = side;
+        self.ws.active = side;
         if same { self.list_in_background(path) } else { self.start_nav(side, Nav::to(path)) }
     }
 
@@ -51,7 +51,7 @@ impl App {
                 } else {
                     panel.arrive(&Nav::to(path), entries);
                 }
-                let s = &mut self.sides[side];
+                let s = &mut self.ws.sides[side];
                 s.tabs.insert(s.current + 1, panel);
             }
             Err(e) => self.error(e),
@@ -59,7 +59,7 @@ impl App {
     }
 
     pub(in crate::app) fn close_tab(&mut self, side: usize, index: usize) -> Task<Message> {
-        let s = &mut self.sides[side];
+        let s = &mut self.ws.sides[side];
         if s.tabs.len() <= 1 || index >= s.tabs.len() {
             return Task::none();
         }
@@ -67,17 +67,17 @@ impl App {
         if s.current > index || s.current >= s.tabs.len() {
             s.current = s.current.saturating_sub(1);
         }
-        self.nav[side] = None;
+        self.ws.nav[side] = None;
         let path = self.panel(side).path.clone();
         self.list_in_background(path)
     }
 
     pub(in crate::app) fn select_tab(&mut self, side: usize, index: usize) -> Task<Message> {
-        if index >= self.sides[side].tabs.len() {
+        if index >= self.ws.sides[side].tabs.len() {
             return Task::none();
         }
-        self.sides[side].current = index;
-        self.nav[side] = None;
+        self.ws.sides[side].current = index;
+        self.ws.nav[side] = None;
         self.after_change();
         // Tabs in the background may be stale.
         let path = self.panel(side).path.clone();
@@ -87,8 +87,8 @@ impl App {
     // ---- quick search -----------------------------------------------------
 
     pub(in crate::app) fn quick_search_type(&mut self, typed: &str) -> Task<Message> {
-        let side = self.active;
-        let mut text = match &self.quick_search {
+        let side = self.ws.active;
+        let mut text = match &self.ws.quick_search {
             Some(q) if q.side == side => q.text.clone(),
             _ => String::new(),
         };
@@ -97,24 +97,24 @@ impl App {
         // Stay on the current entry if it still matches.
         let Some(index) = panel.find_prefix(&text, panel.cursor, true) else {
             // No match: ignore the key but keep the box open.
-            return match &self.quick_search {
+            return match &self.ws.quick_search {
                 Some(q) => self.quick_search_timer(q.seq),
                 None => Task::none(),
             };
         };
-        let seq = self.quick_search.as_ref().map_or(0, |q| q.seq + 1);
-        self.quick_search = Some(QuickSearch { side, text, seq });
+        let seq = self.ws.quick_search.as_ref().map_or(0, |q| q.seq + 1);
+        self.ws.quick_search = Some(QuickSearch { side, text, seq });
         self.jump_to(side, index);
         self.quick_search_timer(seq)
     }
 
     pub(in crate::app) fn quick_search_back(&mut self) -> Task<Message> {
-        let Some(q) = &mut self.quick_search else { return Task::none() };
+        let Some(q) = &mut self.ws.quick_search else { return Task::none() };
         q.text.pop();
         q.seq += 1;
         let (side, text, seq) = (q.side, q.text.clone(), q.seq);
         if text.is_empty() {
-            self.quick_search = None;
+            self.ws.quick_search = None;
             return Task::none();
         }
         if let Some(index) = self.panel(side).find_prefix(&text, 0, true) {
@@ -124,7 +124,7 @@ impl App {
     }
 
     pub(in crate::app) fn quick_search_step(&mut self, forward: bool) -> Task<Message> {
-        let Some(q) = &mut self.quick_search else { return Task::none() };
+        let Some(q) = &mut self.ws.quick_search else { return Task::none() };
         q.seq += 1;
         let (side, text, seq) = (q.side, q.text.clone(), q.seq);
         let panel = self.panel(side);
@@ -144,8 +144,8 @@ impl App {
 
     /// Sets the active panel's quick filter and keeps the cursor in view.
     pub(in crate::app) fn set_filter(&mut self, filter: String) -> Task<Message> {
-        let rows = self.panel_rows(self.active);
-        let panel = self.panel_mut(self.active);
+        let rows = self.panel_rows(self.ws.active);
+        let panel = self.panel_mut(self.ws.active);
         panel.set_filter(&filter);
         panel.ensure_visible(rows);
         Task::none()
@@ -161,7 +161,7 @@ impl App {
     // ---- inline rename ----------------------------------------------------
 
     pub(in crate::app) fn start_rename(&mut self) -> Task<Message> {
-        let side = self.active;
+        let side = self.ws.active;
         let Some(entry) = self.panel(side).current().filter(|e| !e.is_parent()) else {
             return Task::none();
         };
@@ -174,14 +174,14 @@ impl App {
             part: Part::initial(is_dir),
         };
         let select = rename.select(Part::initial(is_dir));
-        self.path_edit = None;
-        self.rename = Some(rename);
+        self.ws.path_edit = None;
+        self.ws.rename = Some(rename);
         // Focus the input, then select the stem.
         iced::widget::operation::focus(rename_input_id()).chain(select)
     }
 
     pub(in crate::app) fn commit_rename(&mut self) {
-        let Some(InlineRename { side, src, text, .. }) = self.rename.take() else { return };
+        let Some(InlineRename { side, src, text, .. }) = self.ws.rename.take() else { return };
         let name = text.trim();
         let Some(parent) = src.parent() else { return };
         if name.is_empty() || src.file_name().is_some_and(|n| n == name) {
@@ -231,10 +231,10 @@ impl App {
     // ---- path bar ---------------------------------------------------------
 
     pub(in crate::app) fn path_edit_key(&mut self, named: Option<Named>) -> Task<Message> {
-        let Some(edit) = &mut self.path_edit else { return Task::none() };
+        let Some(edit) = &mut self.ws.path_edit else { return Task::none() };
         let count = edit.suggestions.len();
         match named {
-            Some(Named::Escape) => self.path_edit = None,
+            Some(Named::Escape) => self.ws.path_edit = None,
             Some(Named::ArrowDown) if count > 0 => {
                 edit.selected = Some(edit.selected.map_or(0, |i| (i + 1) % count));
             }
@@ -260,9 +260,9 @@ impl App {
     /// read in the background (`Message::Subfolders`): typing a network
     /// path must not block.
     pub(in crate::app) fn refresh_suggestions(&mut self) -> Task<Message> {
-        let Some(side) = self.path_edit.as_ref().map(|e| e.side) else { return Task::none() };
+        let Some(side) = self.ws.path_edit.as_ref().map(|e| e.side) else { return Task::none() };
         let base = self.panel(side).path.clone();
-        let Some(edit) = &mut self.path_edit else { return Task::none() };
+        let Some(edit) = &mut self.ws.path_edit else { return Task::none() };
         edit.selected = None;
         edit.suggestions.clear();
 
@@ -313,10 +313,10 @@ impl App {
     }
 
     pub(in crate::app) fn submit_path(&mut self) -> Task<Message> {
-        let Some(edit) = self.path_edit.as_ref() else { return Task::none() };
+        let Some(edit) = self.ws.path_edit.as_ref() else { return Task::none() };
         let raw = edit.text.trim().trim_matches('"').to_string();
         if raw.is_empty() {
-            self.path_edit = None;
+            self.ws.path_edit = None;
             return Task::none();
         }
         let path = resolve_typed_path(&raw, &self.panel(edit.side).path);
@@ -325,7 +325,7 @@ impl App {
 
     /// Navigates the edited side to `path`: a folder, or a file to focus.
     pub(in crate::app) fn go_to_path(&mut self, path: PathBuf) -> Task<Message> {
-        let Some(edit) = self.path_edit.take() else { return Task::none() };
+        let Some(edit) = self.ws.path_edit.take() else { return Task::none() };
         self.start_nav_to(edit.side, Nav::to(normalize_lexically(&path)), true)
     }
 }

@@ -199,7 +199,7 @@ impl App {
     fn net_relist(&mut self) {
         vfs::set_network_hosts(self.net.names());
         let entries = vfs::list(&vfs::network_path(), true).unwrap_or_default();
-        for tab in self.sides.iter_mut().flat_map(|s| s.tabs.iter_mut()) {
+        for tab in self.ws.sides.iter_mut().flat_map(|s| s.tabs.iter_mut()) {
             if vfs::is_network(&tab.path) && tab.results().is_none() {
                 tab.apply_listing(entries.clone());
             }

@@ -43,7 +43,7 @@ pub(super) struct HotTree {
     pub width: f32,
     /// The left panel is hidden while the tree is shown (saved).
     pub hide_left: bool,
-    /// Has the keyboard focus; `App::active` is then the last active
+    /// Has the keyboard focus; `Workspace::active` is then the last active
     /// panel, which commands other than the tree's own act on.
     pub focused: bool,
     /// The divider right of it is dragged; when it was last pressed
@@ -198,27 +198,27 @@ impl App {
 
     /// The tree is drawn left of the panels.
     pub(super) fn tree_visible(&self) -> bool {
-        self.config.hotlist_tree && self.tree.shown
+        self.config.hotlist_tree && self.ws.tree.shown
     }
 
     /// The left panel is hidden (tree shown with "hide left panel" on).
     pub(super) fn left_hidden(&self) -> bool {
-        self.tree.hide_left && self.tree_visible()
+        self.ws.tree.hide_left && self.tree_visible()
     }
 
     /// The tree has the keyboard focus.
     pub(super) fn tree_focused(&self) -> bool {
-        self.tree.focused && self.tree_visible()
+        self.ws.tree.focused && self.tree_visible()
     }
 
     pub(super) fn tree_dragging(&self) -> bool {
-        self.tree.press.as_ref().is_some_and(|p| p.active)
+        self.ws.tree.press.as_ref().is_some_and(|p| p.active)
     }
 
     /// Mouse moves matter: an entry is pressed (a drag may start), or the
     /// divider is dragged.
     pub(super) fn tree_tracks_mouse(&self) -> bool {
-        self.tree.press.is_some() || self.tree.resizing
+        self.ws.tree.press.is_some() || self.ws.tree.resizing
     }
 
     /// Ctrl+Shift+D / the button: show or hide the tree (hiding it gives
@@ -229,24 +229,24 @@ impl App {
             return Task::none();
         }
         self.leave_edits();
-        let t = &mut self.tree;
+        self.ws.split_ghost = None;
+        let t = &mut self.ws.tree;
         t.shown = !t.shown;
         t.menu = None;
         t.press = None;
         t.over = None;
         t.resizing = false;
-        self.split_ghost = None;
         t.focused = t.shown;
         if t.shown {
             // Start on the active panel's folder if it is in the list.
-            if let Some((mut at, i)) = hotlist::find(&self.hotlist, &self.panel(self.active).path) {
+            if let Some((mut at, i)) = hotlist::find(&self.hotlist, &self.panel(self.ws.active).path) {
                 at.push(i);
                 if hotlist::rows(&self.hotlist).iter().any(|r| r.path == at) {
-                    self.tree.cursor = at;
+                    self.ws.tree.cursor = at;
                 }
             }
             self.tree_fix_cursor();
-            self.tree.detached = false;
+            self.ws.tree.detached = false;
         }
         self.sync_grids();
         self.save_session();
@@ -261,10 +261,10 @@ impl App {
             return Task::none();
         }
         self.leave_edits();
-        self.tree.hide_left = !self.tree.hide_left;
-        self.tree.menu = None;
-        if self.tree.hide_left {
-            self.active = 1;
+        self.ws.tree.hide_left = !self.ws.tree.hide_left;
+        self.ws.tree.menu = None;
+        if self.ws.tree.hide_left {
+            self.ws.active = 1;
         }
         self.sync_grids();
         self.save_session();
@@ -276,13 +276,13 @@ impl App {
     pub(super) fn tree_fix_cursor(&mut self) {
         let rows = hotlist::rows(&self.hotlist);
         let Some(first) = rows.first() else {
-            self.tree.cursor.clear();
+            self.ws.tree.cursor.clear();
             return;
         };
-        let mut p = self.tree.cursor.clone();
+        let mut p = self.ws.tree.cursor.clone();
         loop {
             let Some((&last, at)) = p.split_last() else {
-                self.tree.cursor = first.path.clone();
+                self.ws.tree.cursor = first.path.clone();
                 return;
             };
             match hotlist::menu_at(&self.hotlist, at).map(<[HotItem]>::len) {
@@ -297,7 +297,7 @@ impl App {
                 }
             }
             if rows.iter().any(|r| r.path == p) {
-                self.tree.cursor = p;
+                self.ws.tree.cursor = p;
                 return;
             }
             p.pop();
@@ -305,34 +305,34 @@ impl App {
     }
 
     fn tree_set_cursor(&mut self, path: Vec<usize>) {
-        self.tree.cursor = path;
-        self.tree.detached = false;
+        self.ws.tree.cursor = path;
+        self.ws.tree.detached = false;
         let rows = hotlist::rows(&self.hotlist);
-        if let Some(i) = rows.iter().position(|r| r.path == self.tree.cursor) {
-            let fit = self.tree.fit.get().max(1);
-            self.tree.scroll = rc_core::panel::visible_start(self.tree.scroll, i, fit, rows.len());
+        if let Some(i) = rows.iter().position(|r| r.path == self.ws.tree.cursor) {
+            let fit = self.ws.tree.fit.get().max(1);
+            self.ws.tree.scroll = rc_core::panel::visible_start(self.ws.tree.scroll, i, fit, rows.len());
         }
     }
 
     /// First row to draw when `fit` rows fit.
     fn tree_start(&self, rows: &[TreeRow], fit: usize) -> usize {
         let len = rows.len();
-        if self.tree.detached {
-            return self.tree.scroll.min(len.saturating_sub(fit));
+        if self.ws.tree.detached {
+            return self.ws.tree.scroll.min(len.saturating_sub(fit));
         }
-        let cursor = rows.iter().position(|r| r.path == self.tree.cursor).unwrap_or(0);
-        rc_core::panel::visible_start(self.tree.scroll, cursor, fit, len)
+        let cursor = rows.iter().position(|r| r.path == self.ws.tree.cursor).unwrap_or(0);
+        rc_core::panel::visible_start(self.ws.tree.scroll, cursor, fit, len)
     }
 
     /// Ends typing a group's name, keeping it (a click elsewhere).
     pub(super) fn tree_leave_naming(&mut self) {
-        if self.tree.naming.is_some() {
+        if self.ws.tree.naming.is_some() {
             self.tree_commit_naming();
         }
     }
 
     fn tree_commit_naming(&mut self) {
-        let Some(n) = self.tree.naming.take() else { return };
+        let Some(n) = self.ws.tree.naming.take() else { return };
         let name = n.text.trim().to_owned();
         if name.is_empty() {
             if n.new {
@@ -346,7 +346,7 @@ impl App {
     }
 
     fn tree_cancel_naming(&mut self) {
-        if let Some(n) = self.tree.naming.take() {
+        if let Some(n) = self.ws.tree.naming.take() {
             if n.new {
                 hotlist::take(&mut self.hotlist, &n.path);
                 self.tree_fix_cursor();
@@ -361,7 +361,7 @@ impl App {
             return self.hotlist_edit(path, None);
         }
         let Some(HotItem::Menu { name, .. }) = hotlist::get(&self.hotlist, &path) else { return Task::none() };
-        self.tree.naming = Some(Naming { path: path.clone(), text: name.clone(), new });
+        self.ws.tree.naming = Some(Naming { path: path.clone(), text: name.clone(), new });
         self.tree_set_cursor(path);
         Task::batch([operation::focus(name_input_id()), operation::select_all(name_input_id())])
     }
@@ -369,7 +369,7 @@ impl App {
     /// New group after `target` (or at the end), then its name is typed.
     fn tree_new_group(&mut self, target: Option<Vec<usize>>) -> Task<Message> {
         self.leave_edits();
-        self.tree.focused = true;
+        self.ws.tree.focused = true;
         let (at, index) = match target.as_deref().and_then(|p| p.split_last()) {
             Some((&last, at)) => (at.to_vec(), last + 1),
             None => (Vec::new(), self.hotlist.len()),
@@ -406,7 +406,7 @@ impl App {
             dirs.into_iter().partition(|d| !menu.iter().any(|it| it.folder() == Some(d.as_path())));
         if new.is_empty() {
             let shown = known.first().map(|d| d.display().to_string()).unwrap_or_default();
-            self.status = Some((format!("{shown} is in the hotlist already"), Tone::Info));
+            self.ws.status = Some((format!("{shown} is in the hotlist already"), Tone::Info));
             if let (Some(d), true) = (known.first(), known.len() == 1) {
                 if let Some(i) = menu.iter().position(|it| it.folder() == Some(d.as_path())) {
                     let mut path = at.to_vec();
@@ -444,14 +444,14 @@ impl App {
     pub(super) fn tree_add_from_panel(&mut self) {
         self.tree_fix_cursor();
         let rows = hotlist::rows(&self.hotlist);
-        let target = rows.iter().any(|r| r.path == self.tree.cursor).then(|| self.tree.cursor.clone());
+        let target = rows.iter().any(|r| r.path == self.ws.tree.cursor).then(|| self.ws.tree.cursor.clone());
         self.tree_add_current(target);
     }
 
     fn tree_add_current(&mut self, target: Option<Vec<usize>>) {
         self.leave_edits();
         let (at, index) = self.tree_add_spot(target.as_deref());
-        let dir = self.panel(self.active).path.clone();
+        let dir = self.panel(self.ws.active).path.clone();
         self.tree_add_folders(vec![dir], &at, index);
     }
 
@@ -462,7 +462,7 @@ impl App {
             Some(HotItem::Folder { path: dir, .. }) => {
                 let dir = dir.clone();
                 self.tree_set_cursor(path.to_vec());
-                let side = self.active;
+                let side = self.ws.active;
                 if new_tab { self.open_tab(side, dir, true) } else { self.start_nav(side, Nav::to(dir)) }
             }
             Some(HotItem::Menu { .. }) if !new_tab => {
@@ -503,7 +503,7 @@ impl App {
             HotItem::Menu { name, .. } => format!("the group \"{name}\""),
         };
         self.info(format!("Removed {what} from the hotlist"));
-        self.tree.cursor = path.to_vec();
+        self.ws.tree.cursor = path.to_vec();
         self.tree_fix_cursor();
         self.save_session();
     }
@@ -511,7 +511,7 @@ impl App {
     /// Ctrl+arrows: move the entry up / down, into the group above it, or
     /// out of its group (like Ctrl+D).
     fn tree_shift(&mut self, key: Named) {
-        let Some((&i, at)) = self.tree.cursor.split_last() else { return };
+        let Some((&i, at)) = self.ws.tree.cursor.split_last() else { return };
         let at = at.to_vec();
         let place = match key {
             Named::ArrowUp | Named::ArrowDown => {
@@ -548,13 +548,13 @@ impl App {
         text: Option<&str>,
     ) -> Option<Task<Message>> {
         if named == Some(Named::Escape) {
-            self.tree.press = None;
+            self.ws.tree.press = None;
             return Some(Task::none());
         }
         self.tree_fix_cursor();
         let rows = hotlist::rows(&self.hotlist);
-        let row = rows.iter().position(|r| r.path == self.tree.cursor);
-        let cur = self.tree.cursor.clone();
+        let row = rows.iter().position(|r| r.path == self.ws.tree.cursor);
+        let cur = self.ws.tree.cursor.clone();
         let (is_group, expanded, has_items) = match hotlist::get(&self.hotlist, &cur) {
             Some(HotItem::Menu { expanded, items, .. }) => (true, *expanded, !items.is_empty()),
             _ => (false, false, false),
@@ -617,7 +617,7 @@ impl App {
             return none;
         }
         use Command::*;
-        let page = self.tree.fit.get().saturating_sub(1).max(1) as isize;
+        let page = self.ws.tree.fit.get().saturating_sub(1).max(1) as isize;
         match self.keymap.command(key, mods)? {
             CursorUp => go(self, -1),
             CursorDown => go(self, 1),
@@ -641,15 +641,15 @@ impl App {
     /// Keys while the naming box or the context menu is open; `None` when
     /// neither is.
     pub(super) fn tree_modal_key(&mut self, named: Option<Named>) -> Option<Task<Message>> {
-        if self.tree.naming.is_some() {
+        if self.ws.tree.naming.is_some() {
             if named == Some(Named::Escape) {
                 self.tree_cancel_naming();
             }
             return Some(Task::none());
         }
-        let target = self.tree.menu.as_ref()?.target.clone();
+        let target = self.ws.tree.menu.as_ref()?.target.clone();
         let count = self.tree_actions(target.as_deref()).len();
-        let menu = self.tree.menu.as_mut()?;
+        let menu = self.ws.tree.menu.as_mut()?;
         match named {
             Some(Named::ArrowUp) => menu.selected = (menu.selected + count - 1) % count,
             Some(Named::ArrowDown) => menu.selected = (menu.selected + 1) % count,
@@ -660,7 +660,7 @@ impl App {
                 return Some(self.tree_menu_pick(i));
             }
             Some(n) if is_modifier_key(n) => {}
-            _ => self.tree.menu = None,
+            _ => self.ws.tree.menu = None,
         }
         Some(Task::none())
     }
@@ -676,7 +676,7 @@ impl App {
     }
 
     fn tree_menu_pick(&mut self, i: usize) -> Task<Message> {
-        let Some(menu) = self.tree.menu.take() else { return Task::none() };
+        let Some(menu) = self.ws.tree.menu.take() else { return Task::none() };
         let target = menu.target;
         let Some(&action) = self.tree_actions(target.as_deref()).get(i) else { return Task::none() };
         let path = target.clone().unwrap_or_default();
@@ -697,8 +697,8 @@ impl App {
     /// Where a drop at the last mouse position over the list goes.
     fn tree_spot(&self, rows: &[TreeRow]) -> Spot {
         let end = Spot { at: Vec::new(), index: self.hotlist.len(), mark: Mark::End };
-        let Some(y) = self.tree.over else { return end };
-        let fit = self.tree.fit.get().max(1);
+        let Some(y) = self.ws.tree.over else { return end };
+        let fit = self.ws.tree.fit.get().max(1);
         let i = self.tree_start(rows, fit) + (y.max(0.0) / ROW_H) as usize;
         let Some(r) = rows.get(i) else { return end };
         let frac = (y.max(0.0) % ROW_H) / ROW_H;
@@ -727,50 +727,50 @@ impl App {
     /// The spot an entry being dragged would move to (`None`: into itself,
     /// or not over the list).
     fn tree_move_spot(&self, rows: &[TreeRow]) -> Option<Spot> {
-        let press = self.tree.press.as_ref().filter(|p| p.active)?;
-        self.tree.over?;
+        let press = self.ws.tree.press.as_ref().filter(|p| p.active)?;
+        self.ws.tree.over?;
         let spot = self.tree_spot(rows);
         (!spot.at.starts_with(&press.path)).then_some(spot)
     }
 
     /// The panel a folder dragged out of the tree would open in.
     pub(super) fn tree_drop_side(&self) -> Option<usize> {
-        let press = self.tree.press.as_ref().filter(|p| p.active)?;
+        let press = self.ws.tree.press.as_ref().filter(|p| p.active)?;
         let folder = matches!(hotlist::get(&self.hotlist, &press.path), Some(HotItem::Folder { .. }));
-        (folder && self.tree.over.is_none() && !self.tree_under_mouse()).then(|| self.side_under_mouse())
+        (folder && self.ws.tree.over.is_none() && !self.tree_under_mouse()).then(|| self.side_under_mouse())
     }
 
     /// The left button went up: a click on an entry, the end of a drag, or
     /// of resizing.
     pub(super) fn tree_release(&mut self) -> Task<Message> {
-        if std::mem::take(&mut self.tree.resizing) {
-            if self.split_ghost.take().is_some() {
-                self.tree.width = self.mouse.x - SPLIT_W / 2.0;
-                self.tree.width = self.tree_width();
+        if std::mem::take(&mut self.ws.tree.resizing) {
+            if self.ws.split_ghost.take().is_some() {
+                self.ws.tree.width = self.ws.mouse.x - SPLIT_W / 2.0;
+                self.ws.tree.width = self.tree_width();
                 self.sync_grids();
             }
             self.save_session();
         }
         // A folder dragged onto a panel opens there, which gets the focus.
         if let Some(side) = self.tree_drop_side() {
-            let press = self.tree.press.take();
+            let press = self.ws.tree.press.take();
             if let Some(HotItem::Folder { path: dir, .. }) = press.and_then(|p| hotlist::get(&self.hotlist, &p.path)) {
                 let dir = dir.clone();
                 self.focus_panel(side);
                 return self.start_nav(side, Nav::to(dir));
             }
         }
-        let Some(press) = self.tree.press.take() else { return Task::none() };
+        let Some(press) = self.ws.tree.press.take() else { return Task::none() };
         if !press.active {
-            self.tree.over = None;
-            let new_tab = self.modifiers.shift() || self.modifiers.control();
+            self.ws.tree.over = None;
+            let new_tab = self.ws.modifiers.shift() || self.ws.modifiers.control();
             return self.tree_open(&press.path, new_tab);
         }
         // `tree_move_spot` looks at the press.
-        self.tree.press = Some(press);
+        self.ws.tree.press = Some(press);
         let spot = self.tree_move_spot(&hotlist::rows(&self.hotlist));
-        let press = self.tree.press.take();
-        self.tree.over = None;
+        let press = self.ws.tree.press.take();
+        self.ws.tree.over = None;
         if let (Some(spot), Some(press)) = (spot, press) {
             if let Some(path) = hotlist::move_to(&mut self.hotlist, &press.path, &spot.at, spot.index) {
                 if matches!(spot.mark, Mark::Into(_)) {
@@ -785,27 +785,27 @@ impl App {
 
     /// Esc while an entry is pressed or dragged.
     pub(super) fn tree_cancel_drag(&mut self) {
-        self.tree.press = None;
-        self.tree.over = None;
+        self.ws.tree.press = None;
+        self.ws.tree.over = None;
     }
 
     /// Mouse moved with an entry pressed: past the threshold it is dragged.
     /// Or the divider is dragged: resize.
     pub(super) fn tree_mouse_moved(&mut self) {
-        let mouse = self.mouse;
-        if self.tree.resizing {
-            let old = self.tree.width;
-            self.tree.width = mouse.x - SPLIT_W / 2.0;
-            self.tree.width = self.tree_width();
+        let mouse = self.ws.mouse;
+        if self.ws.tree.resizing {
+            let old = self.ws.tree.width;
+            self.ws.tree.width = mouse.x - SPLIT_W / 2.0;
+            self.ws.tree.width = self.tree_width();
             if theme::software() {
-                self.split_ghost = Some(self.tree.width + SPLIT_W / 2.0);
-                self.tree.width = old;
+                self.ws.split_ghost = Some(self.ws.tree.width + SPLIT_W / 2.0);
+                self.ws.tree.width = old;
             } else {
                 self.sync_grids();
             }
             return;
         }
-        if let Some(p) = self.tree.press.as_mut().filter(|p| !p.active) {
+        if let Some(p) = self.ws.tree.press.as_mut().filter(|p| !p.active) {
             let start = *p.start.get_or_insert(mouse);
             if mouse.distance(start) >= DRAG_THRESHOLD {
                 p.active = true;
@@ -818,8 +818,8 @@ impl App {
         let dirs = self.dragged_folders(side, sources);
         let rows = hotlist::rows(&self.hotlist);
         let spot = self.tree_spot(&rows);
-        self.tree.over = None;
-        self.tree.focused = true;
+        self.ws.tree.over = None;
+        self.ws.tree.focused = true;
         self.tree_add_folders(dirs, &spot.at, spot.index);
         Task::none()
     }
@@ -837,7 +837,7 @@ impl App {
     /// Files dropped from other apps on the tree: folders go at the end.
     pub(super) fn tree_drop_external(&mut self, sources: Vec<PathBuf>) -> Task<Message> {
         let dirs: Vec<PathBuf> = sources.into_iter().filter(|p| p.is_dir()).collect();
-        self.tree.focused = true;
+        self.ws.tree.focused = true;
         let n = self.hotlist.len();
         self.tree_add_folders(dirs, &[], n);
         Task::none()
@@ -850,18 +850,18 @@ impl App {
             [] => String::new(),
             at => hotlist::get(&self.hotlist, at).map(|g| format!(" \u{2192} {}", g.label())).unwrap_or_default(),
         };
-        if let Some(press) = self.tree.press.as_ref().filter(|p| p.active) {
+        if let Some(press) = self.ws.tree.press.as_ref().filter(|p| p.active) {
             let what = hotlist::get(&self.hotlist, &press.path).map(HotItem::label).unwrap_or_default();
             if let Some(side) = self.tree_drop_side() {
                 return Some(format!("Open {what} in the {} panel", if side == 0 { "left" } else { "right" }));
             }
             return Some(match self.tree_move_spot(&rows) {
                 Some(spot) => format!("Move {what}{}", into(&spot)),
-                None if self.tree.over.is_some() => "Not into itself".to_owned(),
+                None if self.ws.tree.over.is_some() => "Not into itself".to_owned(),
                 None => format!("Move {what}"),
             });
         }
-        let drag = self.drag.as_ref().filter(|d| d.active)?;
+        let drag = self.ws.drag.as_ref().filter(|d| d.active)?;
         if !self.tree_under_mouse() {
             return None;
         }
@@ -880,85 +880,85 @@ impl App {
             TreeMsg::ToggleLeft => return self.toggle_hide_left(),
             TreeMsg::ResizePress => {
                 let now = Instant::now();
-                if matches!(self.tree.resize_click, Some(t) if now - t < DOUBLE_CLICK) {
-                    self.tree.resize_click = None;
-                    self.tree.resizing = false;
-                    self.tree.width = crate::session::DEFAULT_TREE_WIDTH;
+                if matches!(self.ws.tree.resize_click, Some(t) if now - t < DOUBLE_CLICK) {
+                    self.ws.tree.resize_click = None;
+                    self.ws.tree.resizing = false;
+                    self.ws.tree.width = crate::session::DEFAULT_TREE_WIDTH;
                     self.sync_grids();
                     self.save_session();
                 } else {
-                    self.tree.resize_click = Some(now);
-                    self.tree.resizing = true;
+                    self.ws.tree.resize_click = Some(now);
+                    self.ws.tree.resizing = true;
                 }
             }
             TreeMsg::Press(path) => {
                 self.leave_edits();
-                self.tree.menu = None;
-                self.tree.focused = true;
+                self.ws.tree.menu = None;
+                self.ws.tree.focused = true;
                 if hotlist::get(&self.hotlist, &path).is_some() {
-                    self.tree.cursor = path.clone();
-                    self.tree.press = Some(Press { path, start: None, active: false });
+                    self.ws.tree.cursor = path.clone();
+                    self.ws.tree.press = Some(Press { path, start: None, active: false });
                 }
             }
             TreeMsg::Middle(path) => {
                 self.leave_edits();
-                self.tree.menu = None;
-                self.tree.focused = true;
+                self.ws.tree.menu = None;
+                self.ws.tree.focused = true;
                 return self.tree_open(&path, true);
             }
             TreeMsg::Right(target) => {
                 self.leave_edits();
-                self.tree.focused = true;
+                self.ws.tree.focused = true;
                 if let Some(p) = &target {
                     self.tree_set_cursor(p.clone());
                 }
-                return window::run(self.main_window, |h| rc_platform::cursor_in_window(native_handle(h)))
+                return window::run(self.ws.id, |h| rc_platform::cursor_in_window(native_handle(h)))
                     .map(move |pos| Message::Tree(TreeMsg::MenuAt(target.clone(), pos)));
             }
             TreeMsg::MenuAt(target, pos) => {
                 if let Some((x, y)) = pos {
-                    self.tree.menu = Some(TreeMenu { at: Point::new(x, y), target, selected: 0 });
+                    self.ws.tree.menu = Some(TreeMenu { at: Point::new(x, y), target, selected: 0 });
                 }
             }
             TreeMsg::MenuPick(i) => {
-                if let Some(menu) = &mut self.tree.menu {
+                if let Some(menu) = &mut self.ws.tree.menu {
                     menu.selected = i;
                 }
                 return self.tree_menu_pick(i);
             }
-            TreeMsg::MenuClose => self.tree.menu = None,
+            TreeMsg::MenuClose => self.ws.tree.menu = None,
             TreeMsg::Background => {
                 self.leave_edits();
-                self.tree.menu = None;
-                self.tree.focused = true;
+                self.ws.tree.menu = None;
+                self.ws.tree.focused = true;
             }
-            TreeMsg::Over(y) => self.tree.over = Some(y),
-            TreeMsg::Out => self.tree.over = None,
+            TreeMsg::Over(y) => self.ws.tree.over = Some(y),
+            TreeMsg::Out => self.ws.tree.over = None,
             TreeMsg::Wheel(lines) => {
                 let rows = hotlist::rows(&self.hotlist);
-                let fit = self.tree.fit.get().max(1);
+                let fit = self.ws.tree.fit.get().max(1);
                 let start = self.tree_start(&rows, fit) as isize;
                 let max = rows.len().saturating_sub(fit) as isize;
-                self.tree.scroll = (start - (lines * 3.0).round() as isize).clamp(0, max) as usize;
-                self.tree.detached = true;
+                self.ws.tree.scroll = (start - (lines * 3.0).round() as isize).clamp(0, max) as usize;
+                self.ws.tree.detached = true;
             }
             TreeMsg::ScrollTo(start) => {
-                self.tree.scroll = start;
-                self.tree.detached = true;
+                self.ws.tree.scroll = start;
+                self.ws.tree.detached = true;
             }
             TreeMsg::NameInput(value) => {
-                if let Some(n) = &mut self.tree.naming {
+                if let Some(n) = &mut self.ws.tree.naming {
                     n.text = value;
                 }
             }
             TreeMsg::NameSubmit => self.tree_commit_naming(),
             TreeMsg::NewGroup => {
-                let target = (!self.tree.cursor.is_empty()).then(|| self.tree.cursor.clone());
+                let target = (!self.ws.tree.cursor.is_empty()).then(|| self.ws.tree.cursor.clone());
                 return self.tree_new_group(target);
             }
             TreeMsg::AddCurrent => {
-                self.tree.focused = true;
-                let target = (!self.tree.cursor.is_empty()).then(|| self.tree.cursor.clone());
+                self.ws.tree.focused = true;
+                let target = (!self.ws.tree.cursor.is_empty()).then(|| self.ws.tree.cursor.clone());
                 self.tree_add_current(target);
             }
         }
@@ -970,7 +970,7 @@ impl App {
     /// An icon drawn in code in `color` (cached).
     fn glyph(&self, g: Glyph, color: Color) -> image::Handle {
         let key = (g, color.into_rgba8());
-        self.tree
+        self.ws.tree
             .glyphs
             .borrow_mut()
             .entry(key)
@@ -999,7 +999,7 @@ impl App {
     /// Small button in the tree's title: hide or show the left panel.
     /// `short`: an arrow instead of the words, for a narrow sidebar (the tooltip says what it does).
     fn hide_left_button(&self, short: bool) -> Element<'_, Message> {
-        let hidden = self.tree.hide_left;
+        let hidden = self.ws.tree.hide_left;
         let keys = keymap::Keymap::keys_for(&self.keymap.bindings(), Command::HotlistTreeHideLeft).join(", ");
         let tip = if hidden { "Show the left panel" } else { "Hide the left panel" };
         let tip = if keys.is_empty() { tip.to_owned() } else { format!("{tip} ({keys})") };
@@ -1100,7 +1100,7 @@ impl App {
             (&[], "drag to move"),
         ];
         // While naming or dragging, the few keys that matter then stay in view.
-        let hints = if self.tree.naming.is_some() {
+        let hints = if self.ws.tree.naming.is_some() {
             theme::key_hints_compact(NAMING, self.tree_width() - 20.0)
         } else if self.tree_dragging() {
             theme::key_hints_compact(DRAGGING, self.tree_width() - 20.0)
@@ -1121,7 +1121,7 @@ impl App {
         let dragging = self.dragging() || self.tree_dragging();
         let spot = if self.tree_dragging() {
             self.tree_move_spot(&rows)
-        } else if self.dragging() && self.tree.over.is_some() {
+        } else if self.dragging() && self.ws.tree.over.is_some() {
             Some(self.tree_spot(&rows))
         } else {
             None
@@ -1146,7 +1146,7 @@ impl App {
             let rows = std::rc::Rc::new(rows);
             responsive(move |size| {
                 let fit = ((size.height / ROW_H).floor() as usize).max(1);
-                self.tree.fit.set(fit);
+                self.ws.tree.fit.set(fit);
                 let len = rows.len();
                 let start = self.tree_start(&rows, fit);
                 let end = (start + fit).min(len);
@@ -1181,9 +1181,9 @@ impl App {
     fn tree_row(&self, r: &TreeRow, i: usize, focused: bool, spot: Option<&Spot>) -> Element<'_, Message> {
         let c = theme::c();
         let Some(item) = hotlist::get(&self.hotlist, &r.path) else { return vspace(ROW_H).into() };
-        let cursor = r.path == self.tree.cursor;
+        let cursor = r.path == self.ws.tree.cursor;
         let mut content = Row::new().spacing(6).align_y(Alignment::Center).push(hspace(r.depth as f32 * INDENT));
-        let naming = self.tree.naming.as_ref().filter(|n| n.path == r.path);
+        let naming = self.ws.tree.naming.as_ref().filter(|n| n.path == r.path);
         match item {
             HotItem::Menu { expanded, items, .. } => {
                 let g = if *expanded { Glyph::Open } else { Glyph::Closed };
@@ -1225,7 +1225,7 @@ impl App {
                     Some(icon) => Element::from(image(icon).width(ICON).height(ICON)),
                     None => sized_space(ICON, ICON).into(),
                 });
-                let here = self.sides.iter().any(|s| s.tabs[s.current].path == *dir);
+                let here = self.ws.sides.iter().any(|s| s.tabs[s.current].path == *dir);
                 let color = if here { c.selected } else { c.dir };
                 let parent = dir.parent().map(rc_core::remote::display).unwrap_or_default();
                 let room = (self.tree_width() / 7.0) as usize;
@@ -1270,7 +1270,7 @@ impl App {
         if naming.is_none() {
             area = area.on_press(Message::Tree(TreeMsg::Press(path)));
         }
-        match item.tip().filter(|_| naming.is_none() && self.tree.press.is_none()) {
+        match item.tip().filter(|_| naming.is_none() && self.ws.tree.press.is_none()) {
             Some(tip) => tooltip(
                 area,
                 container(text(tip).size(12)).padding([3, 8]).max_width(420).style(theme::drag_label),
@@ -1285,12 +1285,12 @@ impl App {
 
     /// The right-click menu, over everything at the mouse.
     pub(super) fn tree_menu_view(&self) -> Option<Element<'_, Message>> {
-        let menu = self.tree.menu.as_ref()?;
+        let menu = self.ws.tree.menu.as_ref()?;
         let c = theme::c();
         let actions = self.tree_actions(menu.target.as_deref());
         let item = menu.target.as_deref().and_then(|p| hotlist::get(&self.hotlist, p));
-        let current = HotItem::folder_at(self.panel(self.active).path.clone()).label();
-        let panel = if self.active == 0 { "left panel" } else { "right panel" };
+        let current = HotItem::folder_at(self.panel(self.ws.active).path.clone()).label();
+        let panel = if self.ws.active == 0 { "left panel" } else { "right panel" };
         let mut list = Column::new().spacing(1);
         let mut height = 10.0;
         for (i, &action) in actions.iter().enumerate() {
@@ -1342,8 +1342,8 @@ impl App {
             height += MENU_ROW_H + 1.0;
         }
         let card = container(list).padding(4).width(MENU_W).style(theme::dialog);
-        let x = menu.at.x.min(self.window_width - MENU_W - 4.0).max(0.0);
-        let y = if menu.at.y + height > self.window_height - 4.0 { (menu.at.y - height).max(0.0) } else { menu.at.y };
+        let x = menu.at.x.min(self.ws.window_width - MENU_W - 4.0).max(0.0);
+        let y = if menu.at.y + height > self.ws.window_height - 4.0 { (menu.at.y - height).max(0.0) } else { menu.at.y };
         let placed = container(card).padding(Padding { top: y, left: x, right: 0.0, bottom: 0.0 }).width(Length::Fill).height(Length::Fill);
         Some(
             opaque(

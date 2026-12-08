@@ -856,7 +856,7 @@ impl App {
 
     /// The window width the panels share.
     pub(super) fn area_width(&self) -> f32 {
-        self.window_width
+        self.ws.window_width
     }
 
     /// F9: shows the terminal used last in the whole window (the drop-down's
@@ -889,7 +889,7 @@ impl App {
     pub(super) fn new_term(&mut self) -> Task<Message> {
         self.leave_edits();
         self.refresh_config();
-        let dir = self.panel(self.active).path.clone();
+        let dir = self.panel(self.ws.active).path.clone();
         if vfs::in_archive(&dir) {
             let place = if remote::is_remote(&dir) {
                 "on a server"
@@ -1061,7 +1061,7 @@ impl App {
     /// The terminals on screen (the cues are for the others): not while
     /// another tool covers the drop-down, nor while it slides up.
     fn drawn_terms(&self) -> Vec<u64> {
-        let looking = match self.screen {
+        let looking = match self.ws.screen {
             _ if self.term_win.is_some() => true,
             Some(Screen::Term(_)) => true,
             None => !self.drop_closing(),
@@ -1126,17 +1126,17 @@ impl App {
         if !self.focus_term(id) {
             return;
         }
-        self.term_drop = None;
-        self.term_slide = None;
-        self.term_drop_keys = false;
-        self.screen = Some(Screen::Term(id));
+        self.ws.term_drop = None;
+        self.ws.term_slide = None;
+        self.ws.term_drop_keys = false;
+        self.ws.screen = Some(Screen::Term(id));
         self.sync_term_visible();
     }
 
     /// Shows terminal `id` where terminals show now: in the whole window
     /// while it shows one (or another tool), else in the drop-down.
     pub(super) fn show_in_place(&mut self, id: u64) {
-        match self.screen {
+        match self.ws.screen {
             _ if self.term_win.is_some() => self.show_detached(id),
             None => self.show_drop(id, true),
             _ => self.show_term(id),
@@ -1202,7 +1202,7 @@ impl App {
         if self.term_win.as_ref().is_some_and(|w| w.focused) {
             return self.focus_main();
         }
-        if self.screen.term().is_some() {
+        if self.ws.screen.term().is_some() {
             self.hide_term();
             return Task::none();
         }
@@ -1211,15 +1211,15 @@ impl App {
 
     /// Back to the panels from the whole-window terminal; it keeps running.
     pub(super) fn hide_term(&mut self) {
-        if self.screen.term().is_some() {
-            self.screen = None;
+        if self.ws.screen.term().is_some() {
+            self.ws.screen = None;
         }
         self.sync_term_visible();
     }
 
     /// Back to the panels from wherever the terminal shows.
     fn hide_any_term(&mut self) {
-        match self.screen {
+        match self.ws.screen {
             Some(Screen::Term(_)) => self.hide_term(),
             None => self.hide_drop(),
             _ => {}
@@ -1238,7 +1238,7 @@ impl App {
     /// `NextTerminal` / `PrevTerminal`: the next/previous tab where
     /// terminals show; from the panels, the drop-down with the one used last.
     pub(super) fn cycle_term(&mut self, delta: isize) {
-        if self.term_tabs.is_empty() || !matches!(self.screen, None | Some(Screen::Term(_))) {
+        if self.term_tabs.is_empty() || !matches!(self.ws.screen, None | Some(Screen::Term(_))) {
             return;
         }
         self.leave_edits();
@@ -1279,17 +1279,17 @@ impl App {
         if running.is_empty() {
             self.close_term_now(&ids);
         } else {
-            self.dialog_focus = None;
-            self.dialog = Some(Dialog::CloseTerm { ids, program: running.join(", ") });
+            self.ws.dialog_focus = None;
+            self.ws.dialog = Some(Dialog::CloseTerm { ids, program: running.join(", ") });
         }
     }
 
     /// The window is closing (or Quit): asks first while terminals run.
     pub(super) fn request_quit(&mut self) -> Task<Message> {
-        let asking = matches!(self.dialog, Some(Dialog::QuitTerms));
+        let asking = matches!(self.ws.dialog, Some(Dialog::QuitTerms));
         if quit_question(self.terms.len()).is_some() && !asking {
-            self.dialog_focus = None;
-            self.dialog = Some(Dialog::QuitTerms);
+            self.ws.dialog_focus = None;
+            self.ws.dialog = Some(Dialog::QuitTerms);
             return Task::none();
         }
         self.quit()
@@ -1304,7 +1304,7 @@ impl App {
             return Task::none();
         };
         self.hide_any_term();
-        let side = self.active;
+        let side = self.ws.active;
         self.start_nav_to(side, Nav::to(dir), true)
     }
 
@@ -1340,7 +1340,7 @@ impl App {
             LinkTarget::Path { path, .. } => path,
         };
         self.hide_term();
-        self.start_nav_to(self.active, Nav::to(path), true)
+        self.start_nav_to(self.ws.active, Nav::to(path), true)
     }
 
     /// `SendFolderToTerminal`: types `cd <folder>` into the focused terminal
@@ -1348,7 +1348,7 @@ impl App {
     /// runs. The folder is the one under the cursor, else the panel's.
     pub(super) fn send_folder_to_terminal(&mut self) -> Task<Message> {
         let dir = {
-            let panel = self.panel(self.active);
+            let panel = self.panel(self.ws.active);
             match panel.current().filter(|entry| entry.is_dir()) {
                 Some(entry) => entry.path.clone(),
                 None => panel.path.clone(),
@@ -1464,12 +1464,12 @@ impl App {
             match fallback {
                 Some(next) => self.show_shown_again(next),
                 None => {
-                    if self.screen.term().is_some() {
-                        self.screen = None;
+                    if self.ws.screen.term().is_some() {
+                        self.ws.screen = None;
                     }
-                    self.term_drop = None;
-                    self.term_slide = None;
-                    self.term_drop_keys = false;
+                    self.ws.term_drop = None;
+                    self.ws.term_slide = None;
+                    self.ws.term_drop_keys = false;
                     self.sync_term_visible();
                 }
             }
@@ -1478,20 +1478,20 @@ impl App {
 
     /// Shows `id` where the closed terminal was shown (whole window or drop-down).
     fn show_shown_again(&mut self, id: u64) {
-        if self.screen.term().is_some() || self.term_win.is_some() {
+        if self.ws.screen.term().is_some() || self.term_win.is_some() {
             self.show_term(id);
-        } else if self.term_drop.is_some() {
+        } else if self.ws.term_drop.is_some() {
             self.show_drop(id, false);
         }
     }
 
     /// Ends every terminal (at quit): no shell is left running.
     pub(super) fn close_terms(&mut self) {
-        if self.screen.term().is_some() {
-            self.screen = None;
+        if self.ws.screen.term().is_some() {
+            self.ws.screen = None;
         }
-        self.term_drop = None;
-        self.term_slide = None;
+        self.ws.term_drop = None;
+        self.ws.term_slide = None;
         // Ask all to stop first, so they wind down together.
         for t in &self.terms {
             let _ = t.chan.send(Msg::Shutdown);
@@ -1531,7 +1531,7 @@ impl App {
             }
             TermMsg::Full(false) => return self.toggle_drop(),
             TermMsg::DropFocus(on) => self.drop_focus(on),
-            TermMsg::DropEdge => self.term_drop_drag = true,
+            TermMsg::DropEdge => self.ws.term_drop_drag = true,
             TermMsg::SlideTick => self.slide_tick(),
             TermMsg::Close(id) => self.request_close_tab(id),
             TermMsg::PaneResize(pane_grid::ResizeEvent { split, ratio }) => {
@@ -1622,7 +1622,7 @@ impl App {
             }
             // Not while the drop-down slides or its edge is dragged (the
             // shell would redraw on every frame): the grid asks again after.
-            TermMsg::Resize(..) if self.term_slide.is_some() || self.term_drop_drag => {}
+            TermMsg::Resize(..) if self.ws.term_slide.is_some() || self.ws.term_drop_drag => {}
             TermMsg::Resize(id, cols, lines) => {
                 let m = self.term_metrics(id);
                 if let Some(t) = self.term_mut(id) {

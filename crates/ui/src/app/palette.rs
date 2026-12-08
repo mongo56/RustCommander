@@ -390,14 +390,14 @@ impl App {
         let users = user_items(&self.user_cmds, &self.user_keys);
         let lines = lines("", &items, &users, &self.recent_commands, &[]);
         let selected = selectable_near(&lines, 0);
-        self.dialog = Some(Dialog::Palette(Palette { query: String::new(), items, users, open: Vec::new(), lines, selected }));
+        self.ws.dialog = Some(Dialog::Palette(Palette { query: String::new(), items, users, open: Vec::new(), lines, selected }));
         self.popup_snap()
     }
 
     /// Rebuilds the rows after the query or the open groups changed;
     /// `keep`: select this group's heading again (else the first row).
     fn palette_rebuild(&mut self, keep: Option<Group>) {
-        let Some(Dialog::Palette(p)) = &mut self.dialog else { return };
+        let Some(Dialog::Palette(p)) = &mut self.ws.dialog else { return };
         p.lines = lines(&p.query, &p.items, &p.users, &self.recent_commands, &p.open);
         let heading = keep.and_then(|g| p.lines.iter().position(|l| matches!(l, Line::Heading(h, ..) if *h == g)));
         p.selected = heading.unwrap_or_else(|| selectable_near(&p.lines, 0));
@@ -405,7 +405,7 @@ impl App {
 
     /// Opens (`Some(true)`), closes or toggles (`None`) group `g`.
     fn palette_group(&mut self, g: Group, open: Option<bool>) {
-        let Some(Dialog::Palette(p)) = &mut self.dialog else { return };
+        let Some(Dialog::Palette(p)) = &mut self.ws.dialog else { return };
         let is_open = p.open.contains(&g);
         match open.unwrap_or(!is_open) {
             true if !is_open => p.open.push(g),
@@ -417,7 +417,7 @@ impl App {
 
     /// The open group the selected command row sits in (start view).
     fn palette_group_of_selected(&self) -> Option<Group> {
-        let Some(Dialog::Palette(p)) = &self.dialog else { return None };
+        let Some(Dialog::Palette(p)) = &self.ws.dialog else { return None };
         if !matches!(p.lines.get(p.selected), Some(Line::Item(_))) {
             return None;
         }
@@ -437,15 +437,15 @@ impl App {
     ) -> Task<Message> {
         let again = self.keymap.command(key, mods) == Some(Command::CommandPalette);
         let in_group = self.palette_group_of_selected();
-        let Some(Dialog::Palette(p)) = &mut self.dialog else { return Task::none() };
+        let Some(Dialog::Palette(p)) = &mut self.ws.dialog else { return Task::none() };
         let heading = match p.lines.get(p.selected) {
             Some(Line::Heading(g, _, open)) => Some((*g, *open)),
             _ => None,
         };
         let any = p.lines.iter().any(|l| l.selectable());
         match named {
-            _ if again => self.dialog = None,
-            Some(Named::Escape) => self.dialog = None,
+            _ if again => self.ws.dialog = None,
+            Some(Named::Escape) => self.ws.dialog = None,
             Some(Named::Enter) => {
                 let selected = p.selected;
                 return self.palette_pick(selected);
@@ -491,7 +491,7 @@ impl App {
     /// Row `i` was picked: a command runs on the active panel (closing the
     /// palette; remembered as recently run), a group opens or closes.
     pub(super) fn palette_pick(&mut self, i: usize) -> Task<Message> {
-        let Some(Dialog::Palette(p)) = &mut self.dialog else { return Task::none() };
+        let Some(Dialog::Palette(p)) = &mut self.ws.dialog else { return Task::none() };
         let j = match p.lines.get(i) {
             Some(Line::Item(j)) => *j,
             Some(&Line::Heading(g, ..)) => {
@@ -503,11 +503,11 @@ impl App {
         };
         if j >= p.items.len() {
             let user = j - p.items.len();
-            self.dialog = None;
+            self.ws.dialog = None;
             return self.run_user(user);
         }
         let (cmd, _) = p.items[j];
-        self.dialog = None;
+        self.ws.dialog = None;
         self.recent_commands.retain(|&c| c != cmd);
         self.recent_commands.insert(0, cmd);
         self.recent_commands.truncate(RECENT_MAX);
@@ -612,7 +612,7 @@ impl App {
             text(msg).size(13).color(colors.muted).into()
         } else {
             container(scrollbar::thin(list).id(hotlist::popup_list_id()))
-                .max_height((self.window_height - 260.0).clamp(120.0, 420.0))
+                .max_height((self.ws.window_height - 260.0).clamp(120.0, 420.0))
                 .into()
         };
         // What the selected row is: the full description and id, or what a group holds.

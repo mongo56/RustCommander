@@ -47,6 +47,7 @@ mod term_links;
 mod term_osc;
 mod thumbs;
 mod tool_window;
+mod workspace;
 #[cfg(test)]
 mod frame_bench;
 mod undo;
@@ -118,35 +119,18 @@ fn rename_input_id() -> iced::widget::Id {
 }
 
 pub struct App {
-    /// Left and right side, each with its tabs.
-    sides: [Side; 2],
-    active: usize,
+    /// The main windows' own state; reads as the current window's.
+    ws: workspace::Workspaces,
     drives: Vec<String>,
     /// Explorer's names of the drives ("Local Disk (C:)"), for the drive
     /// buttons' tooltips; read by `read_drive_labels`.
     drive_labels: HashMap<String, String>,
     /// When each drive's icon was last read again (`refresh_drive_icon`).
     drive_icon_at: HashMap<String, Instant>,
-    status: Option<(String, Tone)>,
-    /// The main window (file panels). `main` runs iced as a daemon, so
-    /// `new` opens it; native calls needing an HWND go to this one.
-    main_window: window::Id,
-    window_width: f32,
-    window_height: f32,
-    last_click: Option<(usize, usize, Instant)>,
-    /// Last click on the empty part of a tab bar (double-click opens a tab).
-    last_tab_bar_click: Option<(usize, Instant)>,
-    dialog: Option<Dialog>,
-    /// Focused button of the open dialog (`None` = the default, the last one).
-    dialog_focus: Option<usize>,
-    /// Share we just connected with new credentials (no second login prompt for it).
-    share_retry: Option<String>,
     /// Focused button of the overwrite question (`None` = none yet).
     conflict_focus: Option<usize>,
     /// Favourite folders (Ctrl+D), saved with the session.
     hotlist: Vec<crate::hotlist::HotItem>,
-    /// The hotlist tree left of the panels (setting `hotlist_tree`).
-    tree: hotlist_tree::HotTree,
     /// Commands last run from the command palette, most recent first
     /// (saved with the session).
     recent_commands: Vec<Command>,
@@ -160,15 +144,133 @@ pub struct App {
     /// Tasks started where none can be returned (an archive rename committed
     /// by `leave_edits`); `update` runs them.
     deferred: Vec<Task<Message>>,
-    /// Folder size counts running (Space / Alt+Shift+Enter): the folder
-    /// listed and the batch's cancel flag.
-    counts: Vec<(PathBuf, Arc<AtomicBool>)>,
     /// Compare-folders options (Ctrl+Shift+F2), saved in `config.toml`
     /// `[compare]`.
     compare_opts: CompareOptions,
     /// Compare options that couldn't be written to `config.toml` (or moved
     /// there from an old session); saved with the session meanwhile.
     compare_unsaved: Option<crate::config::CompareState>,
+    /// Share of the height the disk usage tool's list gets (Ctrl+Up / Ctrl+Down there).
+    du_split: f32,
+    /// Widths of the Ext / Size / Modified columns, shared by all panels.
+    columns: [f32; 3],
+    /// Icon cache keyed by `rc_platform::icon_key`. Filled lazily from
+    /// `view`, hence the RefCell.
+    icons: RefCell<HashMap<String, Option<image::Handle>>>,
+    /// Icon keys whose last read failed: when, and how many reads failed.
+    /// Read again after [`ICON_RETRY`], up to [`ICON_TRIES`] times.
+    icon_failed: RefCell<HashMap<String, (Instant, u8)>>,
+    /// A `Message::IconRetry` is on its way.
+    icon_retry: bool,
+    /// Free/total space per volume root, refreshed every few seconds.
+    disk: RefCell<HashMap<PathBuf, DiskEntry>>,
+    /// Volumes whose free space space_check is reading (one read each).
+    space_reading: RefCell<HashSet<PathBuf>>,
+    /// Number of the next background listing (`Workspace::listings`).
+    next_listing: u64,
+    /// `git` turned out not to be installed (`git_status` setting).
+    git_missing: bool,
+    /// The closed find tool (fields and results), kept for the next Ctrl+F.
+    find_last: Option<find_files::FindFiles>,
+    /// The jobs a confirmed folder synchronisation still has to start, and
+    /// the id of the one running (`sync.rs`): they run one after another.
+    sync_chain: Option<(u64, Vec<(Job, String)>)>,
+    /// The closed disk usage tool with its last tree, for reopening the same folder.
+    disk_usage_last: Option<disk_usage::DiskUsage>,
+    /// Built-in terminals (F9), running whether shown or not; `Screen::Term`
+    /// names the one shown.
+    terms: Vec<term::TermSession>,
+    /// The terminals' blink cycle.
+    term_blink: term::Blink,
+    /// Font size steps from `terminal_font_size` that a new terminal starts
+    /// with: the last zoom set in any terminal (`TerminalZoomIn/Out`; session).
+    /// Each terminal then zooms on its own (`TermSession::zoom`).
+    term_zoom: i32,
+    /// Text size steps of the panels' file lists (`zoom_panels`; session).
+    panel_zoom: i32,
+    /// The viewer's contents sidebar of rendered Markdown is open (Ctrl+T; session).
+    md_toc: bool,
+    /// The grids' cell size and faces per font size (`term_metrics_at`),
+    /// measured on first use; emptied when the font or its size changes.
+    term_metrics: std::cell::RefCell<Vec<(u32, term::Metrics)>>,
+    /// The terminal tabs: each holds one or more of `terms` in split panes.
+    term_tabs: Vec<term::TermTab>,
+    next_term_id: u64,
+    /// The terminal shown last (F9 shows it again).
+    term_last: Option<u64>,
+    /// The drop-down terminal's height, a share of the window's (session).
+    term_drop_h: f32,
+    /// The terminals' own window while they are detached (`DetachTerminal`,
+    /// `term_window.rs`).
+    term_win: Option<term::TermWindow>,
+    /// Files dropped on it, typed in once the drop's last event is in.
+    term_win_dropped: Vec<PathBuf>,
+    /// A terminal was shown in it: raise it after this update.
+    raise_term_win: bool,
+    /// Where it was last (session): it opens there again.
+    term_win_place: Option<rc_platform::Placement>,
+    /// The terminals were detached at the last quit (session): the first
+    /// terminal started goes into its own window (`after_update`).
+    term_detach_next: bool,
+    /// Tools in windows of their own (`DetachViewer`, `tool_window.rs`).
+    tool_windows: HashMap<window::Id, tool_window::ToolWindow>,
+    /// The tool window whose tool is swapped into `screen` right now
+    /// (`in_tool_window`); `None`: `screen` is the main window's.
+    tool_window: Option<window::Id>,
+    /// Where each kind of tool window was last (session): the next opens there.
+    tool_places: std::collections::BTreeMap<String, rc_platform::Placement>,
+    /// Multi-rename settings, kept between uses.
+    rename_opts: rc_core::rename::Options,
+    /// `(new, old)` paths of the last multi-rename batch, kept after the
+    /// tool closes so Ctrl+Z in a reopened tool still undoes it.
+    rename_undo: Vec<(PathBuf, PathBuf)>,
+    /// Last good `config.toml` and the key bindings built from it.
+    config: crate::config::Config,
+    keymap: keymap::Keymap,
+    /// The valid `[[user_commands]]`, the key of each (canonical key name ->
+    /// index) and what was wrong with the others (`apply_config`).
+    user_cmds: Vec<crate::config::UserCommand>,
+    user_keys: std::collections::HashMap<String, usize>,
+    config_notes: Vec<String>,
+    /// Modification time of `config.toml` when it was last read; `None` =
+    /// not read yet.
+    config_stamp: Option<Option<std::time::SystemTime>>,
+    /// Files from zips open in the editor (F4), put back on save.
+    archive_edits: archive_edit::ArchiveEdits,
+    /// A newer release found by the startup check: the status-line notice
+    /// (shown when there's no other status; a click opens the dialog).
+    update_notice: Option<(String, crate::update::Release)>,
+    /// Version the user chose to skip in the update dialog (session).
+    skipped_update: Option<String>,
+    /// The computers of the Network list (`net:`) and the search running.
+    net: network::NetSearch,
+}
+
+/// A main window's own state: its panels, tools and everything in progress
+/// in it. `App::ws` holds one per main window and reads as the current one.
+struct Workspace {
+    /// Left and right side, each with its tabs.
+    sides: [Side; 2],
+    active: usize,
+    status: Option<(String, Tone)>,
+    /// Its window (file panels). `main` runs iced as a daemon, so `new`
+    /// opens the first; native calls needing an HWND go to this one.
+    id: window::Id,
+    window_width: f32,
+    window_height: f32,
+    last_click: Option<(usize, usize, Instant)>,
+    /// Last click on the empty part of a tab bar (double-click opens a tab).
+    last_tab_bar_click: Option<(usize, Instant)>,
+    dialog: Option<Dialog>,
+    /// Focused button of the open dialog (`None` = the default, the last one).
+    dialog_focus: Option<usize>,
+    /// Share we just connected with new credentials (no second login prompt for it).
+    share_retry: Option<String>,
+    /// The hotlist tree left of the panels (setting `hotlist_tree`).
+    tree: hotlist_tree::HotTree,
+    /// Folder size counts running (Space / Alt+Shift+Enter): the folder
+    /// listed and the batch's cancel flag.
+    counts: Vec<(PathBuf, Arc<AtomicBool>)>,
     /// A compare running on a worker: its cancel flag and the folders
     /// compared (results for other folders are dropped).
     comparing: Option<(Arc<AtomicBool>, PathBuf, PathBuf)>,
@@ -194,8 +296,6 @@ pub struct App {
     mouse: Point,
     /// Share of the width the left panel gets (0.5 = equal).
     split: f32,
-    /// Share of the height the disk usage tool's list gets (Ctrl+Up / Ctrl+Down there).
-    du_split: f32,
     /// The divider between its list and map is dragged: mouse y (known from
     /// the first move) and `du_split` when pressed.
     du_drag: Option<(Option<f32>, f32)>,
@@ -207,8 +307,6 @@ pub struct App {
     /// hotlist tree) would go; with the software renderer the size is
     /// only applied on release (see `theme::software`).
     split_ghost: Option<f32>,
-    /// Widths of the Ext / Size / Modified columns, shared by all panels.
-    columns: [f32; 3],
     /// A column header edge is being dragged.
     column_drag: Option<ColumnDrag>,
     /// Column edge last pressed and when (double click resets the width).
@@ -228,28 +326,13 @@ pub struct App {
     /// The held Enter leaked in from another window; it and its auto-repeats
     /// are ignored until the key-up.
     leaked_enter: bool,
-    /// Icon cache keyed by `rc_platform::icon_key`. Filled lazily from
-    /// `view`, hence the RefCell.
-    icons: RefCell<HashMap<String, Option<image::Handle>>>,
-    /// Icon keys whose last read failed: when, and how many reads failed.
-    /// Read again after [`ICON_RETRY`], up to [`ICON_TRIES`] times.
-    icon_failed: RefCell<HashMap<String, (Instant, u8)>>,
-    /// A `Message::IconRetry` is on its way.
-    icon_retry: bool,
     /// Thumbnail view: decoded thumbnails, decodes running, grid sizes.
     thumbs: thumbs::Thumbs,
-    /// Free/total space per volume root, refreshed every few seconds.
-    disk: RefCell<HashMap<PathBuf, DiskEntry>>,
-    /// Volumes whose free space space_check is reading (one read each).
-    space_reading: RefCell<HashSet<PathBuf>>,
     /// Latest background listing requested per folder (`Message::Listed`).
     listings: HashMap<PathBuf, u64>,
-    next_listing: u64,
-    /// Git status per panel side (`git_status` setting), the request counter,
-    /// and whether `git` turned out not to be installed.
+    /// Git status per panel side (`git_status` setting) and the request counter.
     git: [git::GitSide; 2],
     git_gen: u64,
-    git_missing: bool,
     /// Tab folders from the session still being read at startup
     /// (`Message::Restored`); their path bar says "reading".
     restoring: HashSet<PathBuf>,
@@ -266,100 +349,26 @@ pub struct App {
     note_gen: u32,
     /// The same for the status line (`status`): only the latest status's timer clears it.
     status_gen: u32,
-    /// The closed find tool (fields and results), kept for the next Ctrl+F.
-    find_last: Option<find_files::FindFiles>,
-    /// The jobs a confirmed folder synchronisation still has to start, and
-    /// the id of the one running (`sync.rs`): they run one after another.
-    sync_chain: Option<(u64, Vec<(Job, String)>)>,
     /// A shell menu verb that may still create an item (paste, extract):
     /// the cursor goes to it when the folder watcher's reload shows it.
     focus_new: Option<FocusNew>,
-    /// The closed disk usage tool with its last tree, for reopening the same folder.
-    disk_usage_last: Option<disk_usage::DiskUsage>,
-    /// Built-in terminals (F9), running whether shown or not; `Screen::Term`
-    /// names the one shown.
-    terms: Vec<term::TermSession>,
-    /// The terminals' blink cycle.
-    term_blink: term::Blink,
-    /// Font size steps from `terminal_font_size` that a new terminal starts
-    /// with: the last zoom set in any terminal (`TerminalZoomIn/Out`; session).
-    /// Each terminal then zooms on its own (`TermSession::zoom`).
-    term_zoom: i32,
-    /// Text size steps of the panels' file lists (`zoom_panels`; session).
-    panel_zoom: i32,
-    /// The viewer's contents sidebar of rendered Markdown is open (Ctrl+T; session).
-    md_toc: bool,
-    /// The grids' cell size and faces per font size (`term_metrics_at`),
-    /// measured on first use; emptied when the font or its size changes.
-    term_metrics: std::cell::RefCell<Vec<(u32, term::Metrics)>>,
-    /// The terminal tabs: each holds one or more of `terms` in split panes.
-    term_tabs: Vec<term::TermTab>,
-    next_term_id: u64,
-    /// The terminal shown last (F9 shows it again).
-    term_last: Option<u64>,
     /// The drop-down terminal (`DropTerminal`, `term_drop.rs`): the terminal
     /// it shows while it is down over the panels (also while sliding).
     term_drop: Option<u64>,
     /// The drop-down has the keys (else the panels under it do).
     term_drop_keys: bool,
-    /// Its height, a share of the window's (session).
-    term_drop_h: f32,
     /// The slide in progress: when it started, and whether it opens.
     term_slide: Option<(Instant, bool)>,
     /// The drop-down's bottom edge is being dragged.
     term_drop_drag: bool,
-    /// The terminals' own window while they are detached (`DetachTerminal`,
-    /// `term_window.rs`).
-    term_win: Option<term::TermWindow>,
-    /// Files dropped on it, typed in once the drop's last event is in.
-    term_win_dropped: Vec<PathBuf>,
-    /// A terminal was shown in it: raise it after this update.
-    raise_term_win: bool,
-    /// Where it was last (session): it opens there again.
-    term_win_place: Option<rc_platform::Placement>,
-    /// The terminals were detached at the last quit (session): the first
-    /// terminal started goes into its own window (`after_update`).
-    term_detach_next: bool,
-    /// Tools in windows of their own (`DetachViewer`, `tool_window.rs`).
-    tool_windows: HashMap<window::Id, tool_window::ToolWindow>,
-    /// The tool window whose tool is swapped into `screen` right now
-    /// (`in_tool_window`); `None`: `screen` is the main window's.
-    tool_window: Option<window::Id>,
-    /// Where each kind of tool window was last (session): the next opens there.
-    tool_places: std::collections::BTreeMap<String, rc_platform::Placement>,
     /// (folder, name): put the cursor on `name` once a background listing
     /// of `folder` arrives (after a job on a server).
     focus_after_listing: Vec<(PathBuf, String)>,
-    /// Multi-rename settings, kept between uses.
-    rename_opts: rc_core::rename::Options,
-    /// `(new, old)` paths of the last multi-rename batch, kept after the
-    /// tool closes so Ctrl+Z in a reopened tool still undoes it.
-    rename_undo: Vec<(PathBuf, PathBuf)>,
-    /// Last good `config.toml` and the key bindings built from it.
-    config: crate::config::Config,
-    keymap: keymap::Keymap,
-    /// The valid `[[user_commands]]`, the key of each (canonical key name ->
-    /// index) and what was wrong with the others (`apply_config`).
-    user_cmds: Vec<crate::config::UserCommand>,
-    user_keys: std::collections::HashMap<String, usize>,
-    config_notes: Vec<String>,
-    /// Modification time of `config.toml` when it was last read; `None` =
-    /// not read yet.
-    config_stamp: Option<Option<std::time::SystemTime>>,
     /// Window position from the last session or the last quit, saved with
     /// the session.
     placement: Option<rc_platform::Placement>,
-    /// Files from zips open in the editor (F4), put back on save.
-    archive_edits: archive_edit::ArchiveEdits,
-    /// A newer release found by the startup check: the status-line notice
-    /// (shown when there's no other status; a click opens the dialog).
-    update_notice: Option<(String, crate::update::Release)>,
-    /// Version the user chose to skip in the update dialog (session).
-    skipped_update: Option<String>,
     /// Quick view: the other panel's area previews the cursor entry (not saved).
     quick_view: Option<quick_view::QuickView>,
-    /// The computers of the Network list (`net:`) and the search running.
-    net: network::NetSearch,
 }
 
 /// A navigation whose target folder is being listed in the background.
@@ -764,13 +773,13 @@ pub enum Message {
 impl App {
     /// Set the status line (shown in the panel header) with the given tone.
     pub fn info(&mut self, text: impl Into<String>) {
-        self.status = Some((text.into(), Tone::Info));
+        self.ws.status = Some((text.into(), Tone::Info));
     }
     pub fn success(&mut self, text: impl Into<String>) {
-        self.status = Some((text.into(), Tone::Success));
+        self.ws.status = Some((text.into(), Tone::Success));
     }
     pub fn error(&mut self, text: impl Into<String>) {
-        self.status = Some((text.into(), Tone::Error));
+        self.ws.status = Some((text.into(), Tone::Error));
     }
 
     pub fn new(session: Option<Session>, settings: window::Settings) -> (Self, Task<Message>) {
@@ -792,18 +801,14 @@ impl App {
         };
         let (width, height) = session.as_ref().map_or((1280.0, 800.0), |s| (s.width, s.height));
 
-        let mut app = Self {
+        let ws = Workspace {
             sides: [
                 restore(session.as_ref().map(|s| &s.left), left),
                 restore(session.as_ref().map(|s| &s.right), right),
             ],
             active: session.as_ref().map_or(0, |s| if s.hide_left && s.hotlist_tree { 1 } else { s.active.min(1) }),
-            // Filled by `list_drives` on a worker thread.
-            drives: Vec::new(),
-            drive_labels: HashMap::new(),
-            drive_icon_at: HashMap::new(),
             status: None,
-            main_window,
+            id: main_window,
             window_width: width,
             window_height: height,
             last_click: None,
@@ -811,26 +816,12 @@ impl App {
             dialog: None,
             dialog_focus: None,
             share_retry: None,
-            conflict_focus: None,
-            hotlist: session.as_ref().map(|s| s.hotlist.clone()).unwrap_or_default(),
             tree: hotlist_tree::HotTree::new(
                 session.as_ref().is_some_and(|s| s.hotlist_tree),
                 session.as_ref().map_or(session::DEFAULT_TREE_WIDTH, |s| s.tree_width),
                 session.as_ref().is_some_and(|s| s.hide_left),
             ),
-            recent_commands: session
-                .as_ref()
-                .map(|s| s.recent_commands.iter().filter_map(|id| Command::from_id(id)).collect())
-                .unwrap_or_default(),
-            jobs: Vec::new(),
-            next_job_id: 1,
-            undo: Vec::new(),
-            undo_running: false,
-            deferred: Vec::new(),
             counts: Vec::new(),
-            // `config.toml` `[compare]` replaces these in `refresh_config`.
-            compare_opts: session.as_ref().and_then(|s| s.compare).map(Into::into).unwrap_or_default(),
-            compare_unsaved: session.as_ref().and_then(|s| s.compare),
             comparing: None,
             branching: None,
             path_edit: None,
@@ -844,12 +835,10 @@ impl App {
             drop_right: false,
             mouse: Point::ORIGIN,
             split: session.as_ref().map_or(0.5, |s| s.split).clamp(0.0, 1.0),
-            du_split: session.as_ref().map_or(disk_usage::DU_DEFAULT_SPLIT, |s| disk_usage::du_clamp_split(s.du_split)),
             du_drag: None,
             split_drag: false,
             split_click: None,
             split_ghost: None,
-            columns: clamp_columns(session.as_ref().map_or(session::DEFAULT_COLUMNS, |s| s.columns)),
             column_drag: None,
             column_click: None,
             hover: None,
@@ -857,25 +846,55 @@ impl App {
             modifiers: keyboard::Modifiers::default(),
             focused: true,
             leaked_enter: false,
-            icons: RefCell::new(HashMap::new()),
-            icon_failed: RefCell::new(HashMap::new()),
-            icon_retry: false,
             thumbs: thumbs::Thumbs::default(),
-            disk: RefCell::new(HashMap::new()),
-            space_reading: RefCell::default(),
             listings: HashMap::new(),
-            next_listing: 0,
             git: Default::default(),
             git_gen: 0,
-            git_missing: false,
             restoring: HashSet::new(),
             nav: [None, None],
             screen: None,
             note_gen: 0,
             status_gen: 0,
+            focus_new: None,
+            term_drop: None,
+            term_drop_keys: false,
+            term_slide: None,
+            term_drop_drag: false,
+            focus_after_listing: Vec::new(),
+            placement: session.as_ref().and_then(|s| s.window).map(Into::into),
+            quick_view: None,
+        };
+        let mut app = Self {
+            ws: workspace::Workspaces::new(ws),
+            // Filled by `list_drives` on a worker thread.
+            drives: Vec::new(),
+            drive_labels: HashMap::new(),
+            drive_icon_at: HashMap::new(),
+            conflict_focus: None,
+            hotlist: session.as_ref().map(|s| s.hotlist.clone()).unwrap_or_default(),
+            recent_commands: session
+                .as_ref()
+                .map(|s| s.recent_commands.iter().filter_map(|id| Command::from_id(id)).collect())
+                .unwrap_or_default(),
+            jobs: Vec::new(),
+            next_job_id: 1,
+            undo: Vec::new(),
+            undo_running: false,
+            deferred: Vec::new(),
+            // `config.toml` `[compare]` replaces these in `refresh_config`.
+            compare_opts: session.as_ref().and_then(|s| s.compare).map(Into::into).unwrap_or_default(),
+            compare_unsaved: session.as_ref().and_then(|s| s.compare),
+            du_split: session.as_ref().map_or(disk_usage::DU_DEFAULT_SPLIT, |s| disk_usage::du_clamp_split(s.du_split)),
+            columns: clamp_columns(session.as_ref().map_or(session::DEFAULT_COLUMNS, |s| s.columns)),
+            icons: RefCell::new(HashMap::new()),
+            icon_failed: RefCell::new(HashMap::new()),
+            icon_retry: false,
+            disk: RefCell::new(HashMap::new()),
+            space_reading: RefCell::default(),
+            next_listing: 0,
+            git_missing: false,
             find_last: None,
             sync_chain: None,
-            focus_new: None,
             disk_usage_last: None,
             terms: Vec::new(),
             term_blink: term::Blink::default(),
@@ -886,7 +905,6 @@ impl App {
             term_tabs: Vec::new(),
             next_term_id: 1,
             term_last: None,
-            term_drop: None,
             term_win: None,
             term_win_dropped: Vec::new(),
             raise_term_win: false,
@@ -898,11 +916,7 @@ impl App {
                 .as_ref()
                 .map(|s| s.tool_windows.iter().map(|(k, w)| (k.clone(), (*w).into())).collect())
                 .unwrap_or_default(),
-            term_drop_keys: false,
             term_drop_h: session.as_ref().and_then(|s| s.terminal_drop).map_or(term::DROP_DEFAULT_H, term::drop_clamp_h),
-            term_slide: None,
-            term_drop_drag: false,
-            focus_after_listing: Vec::new(),
             rename_opts: rc_core::rename::Options::default(),
             rename_undo: Vec::new(),
             config: crate::config::Config::default(),
@@ -911,11 +925,9 @@ impl App {
             user_keys: std::collections::HashMap::new(),
             config_notes: Vec::new(),
             config_stamp: None,
-            placement: session.as_ref().and_then(|s| s.window).map(Into::into),
             archive_edits: archive_edit::ArchiveEdits::default(),
             update_notice: None,
             skipped_update: session.as_ref().and_then(|s| s.skipped_update.clone()),
-            quick_view: None,
             net: network::NetSearch::default(),
         };
         app.refresh_config();
@@ -923,7 +935,7 @@ impl App {
         app.tree_fix_cursor();
         // First start: hidden files as configured.
         if session.is_none() && app.config.show_hidden {
-            for side in &mut app.sides {
+            for side in &mut app.ws.sides {
                 for tab in &mut side.tabs {
                     tab.show_hidden = true;
                 }
@@ -934,7 +946,7 @@ impl App {
         let net_shown = (0..2).any(|side| vfs::is_network(&app.panel(side).path));
         let net = if net_shown { app.start_net_search() } else { Task::none() };
         // Placing the hidden window has to wait until it exists.
-        let show = match app.placement {
+        let show = match app.ws.placement {
             Some(p) if hidden_until_placed(&session) => restore_window(main_window, p),
             _ => Task::none(),
         };
@@ -954,7 +966,7 @@ impl App {
     /// The view of window `window` (`main` runs iced as a daemon): the main
     /// window, or the detached terminal window.
     pub fn window_view(&self, window: window::Id) -> iced::Element<'_, Message> {
-        if window == self.main_window {
+        if window == self.ws.id {
             self.view()
         } else if self.tool_windows.contains_key(&window) {
             self.tool_window_view(window)
@@ -965,7 +977,7 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
-            by_window(self.main_window, event::listen_with(|event, status, window| match event {
+            by_window(self.ws.id, event::listen_with(|event, status, window| match event {
                 Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, modifiers, text, .. }) => {
                     Some((window, Message::Key(
                         key,
@@ -996,8 +1008,8 @@ impl App {
                 Event::Window(window::Event::FilesHoveredLeft) => Some((window, Message::HoverLeft)),
                 _ => None,
             })),
-            by_window(self.main_window, window::resize_events().map(|(id, size)| (id, Message::Resized(size)))),
-            by_window(self.main_window, window::close_requests().map(|id| (id, Message::CloseRequested))),
+            by_window(self.ws.id, window::resize_events().map(|(id, size)| (id, Message::Resized(size)))),
+            by_window(self.ws.id, window::close_requests().map(|id| (id, Message::CloseRequested))),
             watch::drives().map(Message::DrivesChanged),
             watch::virtual_drops().map(Message::VirtualDropped),
         ];
@@ -1005,7 +1017,7 @@ impl App {
         // wheel, so listen globally instead of through the body's mouse_area.
         // (Viewers in windows of their own get theirs as `Message::Window`.)
         if self.any_viewer(viewer::Viewer::is_image) {
-            subs.push(by_window(self.main_window, event::listen_with(|event, _status, window| match event {
+            subs.push(by_window(self.ws.id, event::listen_with(|event, _status, window| match event {
                 Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                     Some((window, Message::Viewer(viewer::ViewerMsg::ZoomWheel(match delta {
                         mouse::ScrollDelta::Lines { y, .. } => y,
@@ -1021,16 +1033,16 @@ impl App {
         // `build_user_interfaces`, then `request_redraw`), so a message per mouse
         // move is costly. Only listen while a drag may be starting or in
         // progress, or the viewer/tree shows a document (mouse selection).
-        if self.drag.is_some()
-            || self.sweep.is_some()
-            || self.split_drag
-            || self.du_drag.is_some()
-            || self.term_drop_drag
-            || self.column_drag.is_some()
+        if self.ws.drag.is_some()
+            || self.ws.sweep.is_some()
+            || self.ws.split_drag
+            || self.ws.du_drag.is_some()
+            || self.ws.term_drop_drag
+            || self.ws.column_drag.is_some()
             || self.any_viewer(viewer::Viewer::tracks_mouse)
             || self.tree_tracks_mouse()
         {
-            subs.push(by_window(self.main_window, event::listen_with(|event, _status, window| match event {
+            subs.push(by_window(self.ws.id, event::listen_with(|event, _status, window| match event {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => Some((window, Message::MouseMoved(position))),
                 _ => None,
             })));
@@ -1041,7 +1053,7 @@ impl App {
         // iced 0.14's `rich_text` still captures presses on link spans (only
         // those, no longer on plain spans), which would hide them from a `mouse_area`.
         if self.any_viewer(|v| v.tracks_mouse() || v.md_presses()) {
-            subs.push(by_window(self.main_window, event::listen_with(|event, _status, window| match event {
+            subs.push(by_window(self.ws.id, event::listen_with(|event, _status, window| match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                     Some((window, Message::Viewer(viewer::ViewerMsg::Press)))
                 }
@@ -1070,12 +1082,12 @@ impl App {
     }
 
     fn panel(&self, side: usize) -> &Panel {
-        let s = &self.sides[side];
+        let s = &self.ws.sides[side];
         &s.tabs[s.current]
     }
 
     fn panel_mut(&mut self, side: usize) -> &mut Panel {
-        let s = &mut self.sides[side];
+        let s = &mut self.ws.sides[side];
         &mut s.tabs[s.current]
     }
 
@@ -1093,11 +1105,11 @@ impl App {
         };
         let mark = self.note_mark();
         let focused_term = self.focused_term();
-        let status = self.status.clone();
+        let status = self.ws.status.clone();
         let task = self.handle(message);
         // A new error in the status line goes to errors.log too.
-        if let Some((text, Tone::Error)) = &self.status {
-            if self.status != status {
+        if let Some((text, Tone::Error)) = &self.ws.status {
+            if self.ws.status != status {
                 crate::error_log::record(text);
             }
         }
@@ -1125,14 +1137,14 @@ impl App {
     fn page_rows(&self) -> usize {
         let bar = if self.config.show_fkeys { 0.0 } else { FKEYS_H };
         let chrome = CHROME_H - bar + self.jobs.len() as f32 * JOB_ROW_H;
-        ((self.window_height - chrome) / self.row_h()).floor().max(1.0) as usize
+        ((self.ws.window_height - chrome) / self.row_h()).floor().max(1.0) as usize
     }
 
     /// Rows that fit in a panel's file list as last laid out (shorter than
     /// `page_rows` while a terminal shares the window), `page_rows` before
     /// that and for thumbnails (the list height isn't measured there).
     fn panel_rows(&self, side: usize) -> usize {
-        match self.list_h[side].get() {
+        match self.ws.list_h[side].get() {
             h if h > 0.0 && !self.panel(side).thumbnails => ((h / self.row_h()).floor() as usize).max(1),
             _ => self.page_rows(),
         }
