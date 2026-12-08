@@ -32,6 +32,9 @@ pub struct Config {
     /// the internal viewer, rendered, instead of the default app. On unless
     /// set to false (also when the key is missing).
     pub markdown_in_viewer: bool,
+    /// F3 opens the viewer in a window of its own (`DetachViewer`) instead
+    /// of over the panels.
+    pub viewer_in_window: bool,
     /// Enter / double-click on a local script (.ps1, .cmd, .bat) runs it in a
     /// new built-in terminal instead of the default app, and the context
     /// menu's "Run with PowerShell" does too. On unless set to false (also
@@ -169,6 +172,7 @@ impl Default for Config {
             theme: String::new(),
             show_hidden: false,
             markdown_in_viewer: true,
+            viewer_in_window: false,
             run_scripts_in_terminal: true,
             git_status: true,
             show_fkeys: false,
@@ -628,6 +632,10 @@ fn template(editor: &str, compare: CompareState) -> String {
          # (shown rendered) instead of the default app. F3 always uses the viewer.\n\
          markdown_in_viewer = true\n\
          \n\
+         # F3 opens the viewer in a window of its own (several can be open); false =\n\
+         # over the panels (D in the viewer still moves it to a window).\n\
+         viewer_in_window = false\n\
+         \n\
          # Run scripts (.ps1, .cmd, .bat) with Enter / double-click in a new built-in\n\
          # terminal (F9) in their folder instead of the default app; the context\n\
          # menu's Run with PowerShell does too. The context menu also offers Run in\n\
@@ -832,6 +840,9 @@ key = \"F7\"
         assert!(parse(&template("", CompareState::default())).unwrap().markdown_in_viewer);
         let off = apply(&out, &[Edit::Flag("markdown_in_viewer", false)]).unwrap();
         assert!(!parse(&off).unwrap().markdown_in_viewer);
+        assert!(!Config::default().viewer_in_window && !parse("").unwrap().viewer_in_window);
+        assert!(!parse(&template("", CompareState::default())).unwrap().viewer_in_window);
+        assert!(parse("viewer_in_window = true").unwrap().viewer_in_window);
         assert!(Config::default().run_scripts_in_terminal);
         assert!(parse("").unwrap().run_scripts_in_terminal, "on when the key is missing");
         assert!(parse(&template("", CompareState::default())).unwrap().run_scripts_in_terminal);

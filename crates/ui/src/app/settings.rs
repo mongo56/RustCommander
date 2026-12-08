@@ -185,7 +185,7 @@ impl Page {
 }
 
 /// Rows of the General page.
-const GENERAL_ROWS: usize = 18;
+const GENERAL_ROWS: usize = 19;
 const ROW_EDITOR: usize = 0;
 const ROW_TERMINAL: usize = 1;
 const ROW_SHELL: usize = 2;
@@ -193,16 +193,17 @@ const ROW_DROP_PUSH: usize = 3;
 const ROW_DROP_SLIDE: usize = 4;
 const ROW_TERM_WIN_CLOSE: usize = 5;
 const ROW_MARKDOWN: usize = 6;
-const ROW_SCRIPTS: usize = 7;
-const ROW_HIDDEN: usize = 8;
-const ROW_GIT: usize = 9;
-const ROW_TREE: usize = 10;
-const ROW_FKEYS: usize = 11;
-const ROW_UPDATES: usize = 12;
-const ROW_RENDER: usize = 13;
-/// Compare options 0..3 (`toggle_compare_option`) are rows 14..17.
-const ROW_COMPARE: usize = 14;
-const ROW_CONFIG: usize = 17;
+const ROW_VIEWER_WIN: usize = 7;
+const ROW_SCRIPTS: usize = 8;
+const ROW_HIDDEN: usize = 9;
+const ROW_GIT: usize = 10;
+const ROW_TREE: usize = 11;
+const ROW_FKEYS: usize = 12;
+const ROW_UPDATES: usize = 13;
+const ROW_RENDER: usize = 14;
+/// Compare options 0..3 (`toggle_compare_option`) are rows 15..18.
+const ROW_COMPARE: usize = 15;
+const ROW_CONFIG: usize = 18;
 
 /// Label and description of each General row, by `ROW_*` (shown, and searched by the filter).
 /// The text rows (editor, terminal, shell) show `TEXT_SUMMARY` with this in a tooltip.
@@ -223,6 +224,10 @@ const GENERAL_TEXT: [(&str, &str); GENERAL_ROWS] = [
         "Closing the terminal window ends them, asking first while a program runs; off = they go back to the main window",
     ),
     ("Markdown in the viewer", "Open Markdown files (.md) in the internal viewer, shown rendered; off = the default app"),
+    (
+        "Viewer in its own window",
+        "F3 opens the viewer in a window of its own (several can be open); off = over the panels",
+    ),
     (
         "Run scripts in terminal",
         "Enter on a .ps1, .cmd or .bat file runs it in a new built-in terminal (F9) in its folder; off = the default app",
@@ -302,6 +307,7 @@ pub enum SettingsMsg {
     StartFilter,
     ShowHidden(bool),
     MarkdownViewer(bool),
+    ViewerWindow(bool),
     ScriptsInTerminal(bool),
     DropPush(bool),
     DropSlide(bool),
@@ -609,6 +615,7 @@ impl App {
                     self.settings_update(SettingsMsg::TermWinCloseEnds(!self.config.terminal_window_close_ends))
                 }
                 ROW_MARKDOWN => self.settings_update(SettingsMsg::MarkdownViewer(!self.config.markdown_in_viewer)),
+                ROW_VIEWER_WIN => self.settings_update(SettingsMsg::ViewerWindow(!self.config.viewer_in_window)),
                 ROW_SCRIPTS => {
                     self.settings_update(SettingsMsg::ScriptsInTerminal(!self.config.run_scripts_in_terminal))
                 }
@@ -773,6 +780,11 @@ impl App {
                 s.row[0] = ROW_MARKDOWN;
                 let state = if on { "open in the viewer" } else { "open in the default app" };
                 self.settings_write(&[Edit::Flag("markdown_in_viewer", on)], format!("Markdown files {state}"));
+            }
+            SettingsMsg::ViewerWindow(on) => {
+                s.row[0] = ROW_VIEWER_WIN;
+                let state = if on { "in a window of its own" } else { "over the panels" };
+                self.settings_write(&[Edit::Flag("viewer_in_window", on)], format!("F3 opens the viewer {state}"));
             }
             SettingsMsg::DropPush(on) => {
                 s.row[0] = ROW_DROP_PUSH;
@@ -1389,6 +1401,9 @@ impl App {
                             SettingsMsg::TermWinCloseEnds(!cfg.terminal_window_close_ends),
                         )],
                         ROW_MARKDOWN => vec![flag(r, cfg.markdown_in_viewer, SettingsMsg::MarkdownViewer(!cfg.markdown_in_viewer))],
+                        ROW_VIEWER_WIN => {
+                            vec![flag(r, cfg.viewer_in_window, SettingsMsg::ViewerWindow(!cfg.viewer_in_window))]
+                        }
                         ROW_SCRIPTS => vec![flag(
                             r,
                             cfg.run_scripts_in_terminal,

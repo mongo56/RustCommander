@@ -111,7 +111,8 @@ pub(super) fn group_of(cmd: Command) -> Group {
         | Open | GoParent | GoRoot | HistoryBack | HistoryForward | DirHistory | Hotlist | HotlistTree
         | HotlistTreeHideLeft | SwitchPanel | SyncOtherPanel => Group::Navigation,
         ToggleSelect { .. } | SelectAll | DeselectAll => Group::Selection,
-        Refresh | ToggleHidden | Thumbnails | QuickFilter | SortBy(_) | View | QuickView | CountDirSizes | BranchView => {
+        Refresh | ToggleHidden | Thumbnails | QuickFilter | SortBy(_) | View | DetachViewer | QuickView | CountDirSizes
+        | BranchView => {
             Group::View
         }
         CompareDirs | CompareDirsOptions | SyncFolders | CompareFiles | CalcChecksum | VerifyChecksum | FindFiles

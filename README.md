@@ -40,6 +40,7 @@ with a modern, minimalist look. Written in Rust with [iced](https://iced.rs).
 - Streams huge files; mouse selection and copy
 - Markdown files (.md) are shown rendered (key 5; 1 shows the source): headings, lists, task lists, tables, code blocks and quotes; find marks the matches in place, a contents sidebar lists the headings (Ctrl+T hides it), text can be selected with the mouse (double-click a word, triple-click a block) and copied, links open in the browser or, for other .md files, in the viewer
 - Enter on a .md file opens it in the viewer ("Markdown in the viewer" setting)
+- In a window of its own: D or the Window button moves the viewer out of the main window (or `cm_DetachViewer` views the cursor file in one); several can be open, each opens where the last one was, Esc closes it. Setting "Viewer in its own window" makes F3 do this
 
 **Archives**
 - Browse zip, 7z, rar (rar4/rar5, multi-volume, encrypted; read-only), tar, tar.gz, tar.bz2 and gz like folders; pack (Alt+F5, optionally with a password: AES-256 zip, 7z with encrypted names) and unpack (Alt+F9)

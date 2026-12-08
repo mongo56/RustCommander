@@ -5,6 +5,7 @@ use crate::config::CompareState;
 use crate::hotlist::HotItem;
 use rc_core::{Panel, SortKey};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +71,10 @@ pub struct Session {
     /// opened after a start goes there too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal_detached: bool,
+    /// Where each kind of tool window (`viewer`: `DetachViewer`) was last;
+    /// the next one opens there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_windows: BTreeMap<String, WindowState>,
     /// Text size steps the panels' file lists are zoomed by (Ctrl++ / Ctrl+-,
     /// Ctrl+wheel over the panels).
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -241,6 +246,10 @@ mod tests {
             terminal_drop: Some(0.625),
             terminal_window: Some(WindowState { left: 1300, top: 100, right: 2200, bottom: 550, maximized: false }),
             terminal_detached: true,
+            tool_windows: BTreeMap::from([(
+                "viewer".into(),
+                WindowState { left: 10, top: 20, right: 810, bottom: 620, maximized: true },
+            )]),
             panel_zoom: 3,
             hide_markdown_toc: true,
             split: 0.3,
@@ -263,8 +272,16 @@ mod tests {
         assert_eq!(back.terminal_zoom, -2);
         assert_eq!(back.terminal_window.map(|w| (w.left, w.bottom)), Some((1300, 550)));
         assert!(back.terminal_detached);
-        let docked = toml::to_string_pretty(&Session { terminal_detached: false, terminal_window: None, ..back.clone() }).unwrap();
+        assert_eq!(back.tool_windows.get("viewer").map(|w| (w.top, w.maximized)), Some((20, true)));
+        let docked = toml::to_string_pretty(&Session {
+            terminal_detached: false,
+            terminal_window: None,
+            tool_windows: BTreeMap::new(),
+            ..back.clone()
+        })
+        .unwrap();
         assert!(!docked.contains("terminal_window") && !docked.contains("terminal_detached"), "{docked}");
+        assert!(!docked.contains("tool_windows"), "{docked}");
         let unzoomed = toml::to_string_pretty(&Session { terminal_zoom: 0, ..back.clone() }).unwrap();
         assert!(!unzoomed.contains("terminal_zoom"), "{unzoomed}");
         assert_eq!(back.panel_zoom, 3);

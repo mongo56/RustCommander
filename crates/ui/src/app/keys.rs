@@ -35,6 +35,40 @@ impl App {
         ("Tab bar: click, middle-click", "Switch tab, close tab"),
     ];
 
+    /// A key for the open tool (`self.screen`): over the panels, or in a
+    /// tool's window of its own (`tool_window.rs`, with that tool swapped in).
+    pub(in crate::app) fn screen_key(
+        &mut self,
+        named: Option<Named>,
+        key: &keyboard::Key,
+        physical: &keyboard::key::Physical,
+        mods: keyboard::Modifiers,
+        text: Option<String>,
+        captured: bool,
+    ) -> Task<Message> {
+        let escape = named == Some(Named::Escape);
+        match self.screen {
+            Some(Screen::Help(_)) => self.help_key(named, key, mods, text.as_deref()),
+            Some(Screen::Settings(_)) => self.settings_key(named, key, physical, mods, text.as_deref(), captured),
+            Some(Screen::MultiRename(_)) => self.multi_rename_key(named, key, mods, captured),
+            Some(Screen::Find(_)) => self.find_key(named, key, mods, captured),
+            Some(Screen::Sync(_)) => self.sync_key(named, key, mods),
+            Some(Screen::DiskUsage(_)) => self.disk_usage_key(named, key, mods),
+            Some(Screen::Connect(_)) => self.connect_key(named, key, mods, captured),
+            Some(Screen::FileDiff(_)) => {
+                self.file_diff_key(named, key, mods);
+                Task::none()
+            }
+            // Keys the search box used must not act again: in a fast
+            // burst its submit (closing the box) is handled before the
+            // typed letters arrive here.
+            Some(Screen::Viewer(_)) if captured && !escape => Task::none(),
+            Some(Screen::Viewer(_)) => self.viewer_key(key, mods, text.as_deref()),
+            Some(Screen::Term(_)) => self.term_key(key, mods, text.as_deref()),
+            None => Task::none(),
+        }
+    }
+
     /// A key press in the main window, or (`in_term_win`) in the detached
     /// terminal window.
     pub(in crate::app) fn on_key_in(
@@ -134,26 +168,7 @@ impl App {
             if named.is_some_and(is_modifier_key) {
                 return Task::none();
             }
-            return match self.screen {
-                Some(Screen::Help(_)) => self.help_key(named, &key, mods, text.as_deref()),
-                Some(Screen::Settings(_)) => self.settings_key(named, &key, &physical, mods, text.as_deref(), captured),
-                Some(Screen::MultiRename(_)) => self.multi_rename_key(named, &key, mods, captured),
-                Some(Screen::Find(_)) => self.find_key(named, &key, mods, captured),
-                Some(Screen::Sync(_)) => self.sync_key(named, &key, mods),
-                Some(Screen::DiskUsage(_)) => self.disk_usage_key(named, &key, mods),
-                Some(Screen::Connect(_)) => self.connect_key(named, &key, mods, captured),
-                Some(Screen::FileDiff(_)) => {
-                    self.file_diff_key(named, &key, mods);
-                    Task::none()
-                }
-                // Keys the search box used must not act again: in a fast
-                // burst its submit (closing the box) is handled before the
-                // typed letters arrive here.
-                Some(Screen::Viewer(_)) if captured && !escape => Task::none(),
-                Some(Screen::Viewer(_)) => self.viewer_key(&key, mods, text.as_deref()),
-                Some(Screen::Term(_)) => self.term_key(&key, mods, text.as_deref()),
-                None => Task::none(),
-            };
+            return self.screen_key(named, &key, &physical, mods, text, captured);
         }
         if let Some(Dialog::Hotlist(_) | Dialog::History { .. } | Dialog::Palette(_)) = self.dialog {
             if named.is_some_and(is_modifier_key) {

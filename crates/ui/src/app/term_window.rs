@@ -235,6 +235,9 @@ impl App {
 
     /// The title of window `id`.
     pub fn window_title(&self, id: window::Id) -> String {
+        if let Some(title) = self.tool_window_title(id) {
+            return title;
+        }
         match &self.term_win {
             Some(w) if w.id == id => match self.term(w.term).map(super::drop::tab_label) {
                 Some(label) => format!("{label} - RustCommander Terminal"),

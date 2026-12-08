@@ -21,6 +21,9 @@ public class W4 {
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  public struct POINT { public int X, Y; }
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
   public struct RECT { public int L,T,R,B; }
@@ -80,11 +83,27 @@ Focus-Window $h
 Start-Sleep -Milliseconds 100
 $r = New-Object W4+RECT; [W4]::GetWindowRect($h, [ref]$r) | Out-Null
 $ws = New-Object -ComObject WScript.Shell
-function MoveTo($x, $y) { [W4]::SetCursorPos($r.L + $x, $r.T + $y) | Out-Null; Start-Sleep -Milliseconds 60 }
+# Safety checks before every input: the window may have moved, or the user
+# may have switched to another app meanwhile. Input only ever goes to a
+# window of the driven process; otherwise the run stops.
+function Owner([IntPtr]$w) { $o = [uint32]0; [W4]::GetWindowThreadProcessId($w, [ref]$o) | Out-Null; $o }
+function Assert-Foreground {
+  $fg = [W4]::GetForegroundWindow()
+  if ((Owner $fg) -ne $p.Id) { throw "Foreground window $fg is not PID $($p.Id)'s; stopping before input." }
+}
+function MoveTo($x, $y) {
+  Assert-Foreground
+  [W4]::GetWindowRect($h, [ref]$script:r) | Out-Null
+  $pt = New-Object W4+POINT; $pt.X = $r.L + [int]$x; $pt.Y = $r.T + [int]$y
+  if ($pt.X -ge $r.R -or $pt.Y -ge $r.B) { throw "Point $x,$y is outside the window; stopping." }
+  $under = [W4]::GetAncestor([W4]::WindowFromPoint($pt), 2)  # GA_ROOT
+  if ((Owner $under) -ne $p.Id) { throw "Point $x,$y is over another process's window; stopping." }
+  [W4]::SetCursorPos($pt.X, $pt.Y) | Out-Null; Start-Sleep -Milliseconds 60
+}
 foreach ($s in $Steps) {
   $kind, $arg = $s -split ':', 2
   switch ($kind) {
-    'keys' { $ws.SendKeys($arg); Start-Sleep -Milliseconds 300 }
+    'keys' { Assert-Foreground; $ws.SendKeys($arg); Start-Sleep -Milliseconds 300 }
     'wait' { Start-Sleep -Milliseconds ([int]$arg) }
     'click' { $x, $y = $arg -split ','; MoveTo $x $y; [W4]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [W4]::mouse_event(4,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 300 }
     'sclick' { $x, $y = $arg -split ','; MoveTo $x $y; [W4]::keybd_event(0x10,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 100; [W4]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [W4]::mouse_event(4,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 100; [W4]::keybd_event(0x10,0,2,[UIntPtr]::Zero); Start-Sleep -Milliseconds 300 }
@@ -109,8 +128,8 @@ foreach ($s in $Steps) {
       }
       Start-Sleep -Milliseconds 200
     }
-    'rdrop' { [W4]::mouse_event(16,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 800 }
-    'drop' { [W4]::mouse_event(4,0,0,0,[UIntPtr]::Zero); [W4]::keybd_event(0x10,0,2,[UIntPtr]::Zero); Start-Sleep -Milliseconds 400 }
+    'rdrop' { Assert-Foreground; [W4]::mouse_event(16,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 800 }
+    'drop' { Assert-Foreground; [W4]::mouse_event(4,0,0,0,[UIntPtr]::Zero); [W4]::keybd_event(0x10,0,2,[UIntPtr]::Zero); Start-Sleep -Milliseconds 400 }
     'shot' {
       [W4]::GetWindowRect($h, [ref]$r) | Out-Null
       $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)

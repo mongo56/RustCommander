@@ -22,6 +22,7 @@ impl App {
             terminal_drop: (self.term_drop_h != term::DROP_DEFAULT_H).then_some(self.term_drop_h),
             terminal_window: self.term_win_place.map(Into::into),
             terminal_detached: self.term_win.is_some() || self.term_detach_next,
+            tool_windows: self.tool_places.iter().map(|(k, p)| (k.clone(), (*p).into())).collect(),
             panel_zoom: self.panel_zoom,
             hide_markdown_toc: !self.md_toc,
             split: self.split,
@@ -138,10 +139,11 @@ impl App {
     pub(in crate::app) fn quit(&self) -> Task<Message> {
         self.net.cancel();
         let main = window::run(self.main_window, |h| rc_platform::window_placement(native_handle(h))).map(Message::Quit);
-        // The detached terminal window's place first, for the session.
+        // The detached terminal's and the tool windows' places first, for the session.
+        let tools = self.read_tool_places();
         match &self.term_win {
-            Some(w) => self.read_term_win_place(w.id).chain(main),
-            None => main,
+            Some(w) => self.read_term_win_place(w.id).chain(tools).chain(main),
+            None => tools.chain(main),
         }
     }
 

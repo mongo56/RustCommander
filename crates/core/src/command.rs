@@ -153,6 +153,10 @@ commands! {
         /// Make the other panel show the same folder.
         SyncOtherPanel => "cm_TransferPath", "Show this folder in the other panel too", "TransferPath";
         View => "cm_View", "View the file (text, hex, images, rendered Markdown)", "View";
+        /// Move the open viewer into a window of its own (from the panels: view
+        /// the cursor file in a new window); several can be open.
+        DetachViewer => "cm_DetachViewer", "View the file in a window of its own (moves an open viewer there)",
+            "ViewWin";
         /// Toggle the other panel's area into a live preview of the cursor entry.
         QuickView => "cm_QuickView", "Quick view: the other panel previews the file under the cursor", "QView";
         Edit => "cm_Edit", "Edit the file in the configured editor", "Edit";

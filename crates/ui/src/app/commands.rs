@@ -47,7 +47,8 @@ impl App {
         // Commands that touch more than the active panel or open dialogs.
         match cmd {
             Quit => return self.request_quit(),
-            View => return self.open_viewer(),
+            View => return self.view_file(),
+            DetachViewer => return self.detach_viewer(),
             QuickView => {
                 self.toggle_quick_view();
                 return Task::none();
@@ -318,7 +319,7 @@ impl App {
                 // Markdown (setting): the viewer, rendered, like F3 (also in
                 // archives and on servers, where the viewer reads the file itself).
                 if self.config.markdown_in_viewer && markdown::is_markdown(&path) {
-                    return self.open_viewer();
+                    return self.view_file();
                 }
                 // Inside an archive: extract to a temp copy first.
                 if vfs::is_virtual(&path) {

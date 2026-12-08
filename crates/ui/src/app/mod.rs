@@ -46,6 +46,7 @@ mod term_glyphs;
 mod term_links;
 mod term_osc;
 mod thumbs;
+mod tool_window;
 #[cfg(test)]
 mod frame_bench;
 mod undo;
@@ -319,6 +320,13 @@ pub struct App {
     /// The terminals were detached at the last quit (session): the first
     /// terminal started goes into its own window (`after_update`).
     term_detach_next: bool,
+    /// Tools in windows of their own (`DetachViewer`, `tool_window.rs`).
+    tool_windows: HashMap<window::Id, tool_window::ToolWindow>,
+    /// The tool window whose tool is swapped into `screen` right now
+    /// (`in_tool_window`); `None`: `screen` is the main window's.
+    tool_window: Option<window::Id>,
+    /// Where each kind of tool window was last (session): the next opens there.
+    tool_places: std::collections::BTreeMap<String, rc_platform::Placement>,
     /// (folder, name): put the cursor on `name` once a background listing
     /// of `folder` arrives (after a job on a server).
     focus_after_listing: Vec<(PathBuf, String)>,
@@ -655,6 +663,8 @@ pub enum Message {
     CloseRequested,
     /// An event from a window other than the main one (`term_window.rs`).
     Window(window::Id, Box<Message>),
+    /// Where a tool window of a kind is (read before it closes; `tool_window.rs`).
+    ToolPlaced(&'static str, Option<rc_platform::Placement>),
     /// Quitting, with the window position read just before.
     Quit(Option<rc_platform::Placement>),
     TabSelect(usize, usize),
@@ -882,6 +892,12 @@ impl App {
             raise_term_win: false,
             term_win_place: session.as_ref().and_then(|s| s.terminal_window).map(Into::into),
             term_detach_next: session.as_ref().is_some_and(|s| s.terminal_detached),
+            tool_windows: HashMap::new(),
+            tool_window: None,
+            tool_places: session
+                .as_ref()
+                .map(|s| s.tool_windows.iter().map(|(k, w)| (k.clone(), (*w).into())).collect())
+                .unwrap_or_default(),
             term_drop_keys: false,
             term_drop_h: session.as_ref().and_then(|s| s.terminal_drop).map_or(term::DROP_DEFAULT_H, term::drop_clamp_h),
             term_slide: None,
@@ -938,7 +954,13 @@ impl App {
     /// The view of window `window` (`main` runs iced as a daemon): the main
     /// window, or the detached terminal window.
     pub fn window_view(&self, window: window::Id) -> iced::Element<'_, Message> {
-        if window == self.main_window { self.view() } else { self.term_window_view() }
+        if window == self.main_window {
+            self.view()
+        } else if self.tool_windows.contains_key(&window) {
+            self.tool_window_view(window)
+        } else {
+            self.term_window_view()
+        }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -981,17 +1003,18 @@ impl App {
         ];
         // Ctrl+wheel zooms images; the zoomed image's scrollable captures the
         // wheel, so listen globally instead of through the body's mouse_area.
-        if self.screen.viewer().is_some_and(|v| v.is_image()) {
-            subs.push(event::listen_with(|event, _status, _window| match event {
+        // (Viewers in windows of their own get theirs as `Message::Window`.)
+        if self.any_viewer(viewer::Viewer::is_image) {
+            subs.push(by_window(self.main_window, event::listen_with(|event, _status, window| match event {
                 Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                    Some(Message::Viewer(viewer::ViewerMsg::ZoomWheel(match delta {
+                    Some((window, Message::Viewer(viewer::ViewerMsg::ZoomWheel(match delta {
                         mouse::ScrollDelta::Lines { y, .. } => y,
                         // Touchpads: ~120 px per notch-equivalent.
                         mouse::ScrollDelta::Pixels { y, .. } => y / 120.0,
-                    })))
+                    }))))
                 }
                 _ => None,
-            }));
+            })));
         }
         // Every message makes iced rebuild `view()`, re-layout the whole UI and
         // redraw all windows (iced_winit `run_instance`: `update`, then
@@ -1004,26 +1027,26 @@ impl App {
             || self.du_drag.is_some()
             || self.term_drop_drag
             || self.column_drag.is_some()
-            || self.viewer_tracks_mouse()
+            || self.any_viewer(viewer::Viewer::tracks_mouse)
             || self.tree_tracks_mouse()
         {
-            subs.push(event::listen_with(|event, _status, _window| match event {
-                Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::MouseMoved(position)),
+            subs.push(by_window(self.main_window, event::listen_with(|event, _status, window| match event {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => Some((window, Message::MouseMoved(position))),
                 _ => None,
-            }));
+            })));
         }
         // Viewer selections start on any left press over the body (seen
         // through `ViewerMsg::Pointer`). Kept as a window-wide subscription: it
         // also serves image panning and drags past the body's edges, and
         // iced 0.14's `rich_text` still captures presses on link spans (only
         // those, no longer on plain spans), which would hide them from a `mouse_area`.
-        if self.viewer_tracks_mouse() || self.viewer_md_presses() {
-            subs.push(event::listen_with(|event, _status, _window| match event {
+        if self.any_viewer(|v| v.tracks_mouse() || v.md_presses()) {
+            subs.push(by_window(self.main_window, event::listen_with(|event, _status, window| match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                    Some(Message::Viewer(viewer::ViewerMsg::Press))
+                    Some((window, Message::Viewer(viewer::ViewerMsg::Press)))
                 }
                 _ => None,
-            }));
+            })));
         }
         // Watch the folders the visible tabs show, to refresh them on change.
         // (Archives and a server's share list aren't watched.)

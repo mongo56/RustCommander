@@ -14,7 +14,9 @@ impl App {
             Message::Key(key, physical, mods, text, captured) => {
                 return self.on_key_in(false, key, physical, mods, text, captured);
             }
+            Message::Window(id, msg) if self.tool_windows.contains_key(&id) => return self.tool_window_event(id, *msg),
             Message::Window(id, msg) => return self.window_event(id, *msg),
+            Message::ToolPlaced(kind, place) => self.tool_placed(kind, place),
             Message::KeyReleased(key) => {
                 if let keyboard::Key::Named(Named::Enter) = key {
                     self.leaked_enter = false;

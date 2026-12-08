@@ -408,7 +408,7 @@ impl App {
     }
 
     /// `tipped` with a one-line text.
-    fn tipped_text<'a>(content: Element<'a, Message>, tip: String, position: tooltip::Position) -> Element<'a, Message> {
+    pub(in crate::app) fn tipped_text<'a>(content: Element<'a, Message>, tip: String, position: tooltip::Position) -> Element<'a, Message> {
         Self::tipped(content, text(tip).size(12).into(), position)
     }
 
