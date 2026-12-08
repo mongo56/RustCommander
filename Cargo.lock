@@ -4547,7 +4547,7 @@ dependencies = [
 
 [[package]]
 name = "rc-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "bzip2",
  "chrono",
@@ -4580,7 +4580,7 @@ dependencies = [
 
 [[package]]
 name = "rc-platform"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "open",
  "windows 0.62.2",
@@ -4879,7 +4879,7 @@ dependencies = [
 
 [[package]]
 name = "rustcommander"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "alacritty_terminal",
  "chrono",
