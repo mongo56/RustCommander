@@ -392,6 +392,9 @@ pub(super) struct DiskUsage {
     failed: Option<String>,
     /// `root` is inside an archive (or is one) or on a server.
     in_vfs: bool,
+    /// The folder scanned before Backspace moved the scan up to its parent:
+    /// the cursor goes there when the scan is done.
+    came_from: Option<PathBuf>,
 }
 
 /// See `DiskUsage::rescanning`.
@@ -443,6 +446,24 @@ fn zoom_in_target(tree: &Tree, node: u32) -> u32 {
 /// One level out from the map's folder `zoom`.
 fn zoom_out_target(tree: &Tree, zoom: u32) -> u32 {
     tree.parent(zoom).unwrap_or(ROOT)
+}
+
+/// The folder Backspace at the top of the map scans instead of `root`: its
+/// parent, when that is a folder, drive or share (not a server's share list,
+/// the Network list or the device list; a server's root has none).
+fn scan_parent(root: &Path) -> Option<PathBuf> {
+    let top = remote::split(root).is_some_and(|(_, inner)| inner == "/")
+        || vfs::unc_share_parent(root).is_some()
+        || vfs::is_net_listing(root);
+    if top {
+        return None;
+    }
+    let parent = match rc_core::mtp::parent(root) {
+        Some((parent, _)) => parent,
+        None if rc_core::mtp::is_mtp(root) => return None,
+        None => root.parent()?.to_path_buf(),
+    };
+    (!vfs::is_net_listing(&parent) && !rc_core::mtp::is_list(&parent)).then_some(parent)
 }
 
 /// The extension list: ids with files, most bytes first (ties by id).
@@ -502,8 +523,10 @@ impl App {
         self.leave_edits();
         let panel = self.panel(side);
         // An archive under the cursor is scanned like a folder when the panel
-        // could enter it (not one on a server).
+        // could enter it (not one on a server). With items marked, the panel's
+        // own folder (a drive's root has no ".." to put the cursor on).
         let root = match panel.current() {
+            _ if panel.selected_count() > 0 => panel.path.clone(),
             Some(e) if e.kind == EntryKind::Dir => e.path.clone(),
             Some(e) if e.kind == EntryKind::File && vfs::is_archive_name(&e.name) && !remote::is_remote(&e.path) => {
                 e.path.clone()
@@ -537,6 +560,7 @@ impl App {
             rescanning: None,
             note: None,
             failed: None,
+            came_from: None,
         });
         du.hover = None;
         du.note = None;
@@ -860,6 +884,22 @@ impl App {
         d.hover = None;
     }
 
+    /// Scans the folder above the scanned one (Backspace with the whole tree on
+    /// the map), with the cursor on the folder it came from once done.
+    fn du_scan_parent(&mut self) -> Task<Message> {
+        let Some(d) = self.ws.screen.disk_usage_mut() else { return Task::none() };
+        let Some(parent) = scan_parent(&d.root) else {
+            d.note = Some(("This is the top: there is no folder above it to scan".to_owned(), Tone::Info));
+            return Task::none();
+        };
+        d.came_from = Some(std::mem::replace(&mut d.root, parent));
+        d.in_vfs = vfs::in_archive(&d.root);
+        if d.is_virtual() {
+            d.measure = Measure::Size;
+        }
+        self.start_disk_usage()
+    }
+
     /// Asks where to save (Save dialog, starting in the other panel's folder, the scanned one or Pictures),
     /// then renders the map as shown (zoomed folder, measure, colours, extension highlight) into that PNG on a
     /// worker thread. Cancelling the dialog does nothing.
@@ -962,7 +1002,14 @@ impl App {
                         d.running = None;
                         d.progress = None;
                         if let Some(TreeBox(tree)) = tree {
-                            d.scanned = Some(Scanned::new(tree, took, seq, d.measure));
+                            let s = Scanned::new(tree, took, seq, d.measure);
+                            // After Backspace: the cursor on the folder scanned before.
+                            if let Some(from) = d.came_from.take() {
+                                let node = s.tree.locate(&d.root, &from);
+                                d.cursor = s.outline.rows.iter().position(|r| r.0 == node).unwrap_or(0);
+                                d.top = visible_start(0, d.cursor, rows, s.outline.rows.len());
+                            }
+                            d.scanned = Some(s);
                         }
                     }
                 }
@@ -1082,7 +1129,7 @@ impl App {
              local folders only)",
         ),
         ("E", "Save the map as a PNG (1920x1080) in the other panel's folder"),
-        ("Backspace", "Map: one folder level out"),
+        ("Backspace", "Map: one folder level out; with the whole tree shown: scan the folder above"),
         ("Shift+Z", "Map: the whole tree again"),
         ("Click on an extension", "Highlight its files on the map (click again: clear)"),
         ("Tab", "Keys move in the extension list / the tree"),
@@ -1139,7 +1186,13 @@ impl App {
             }
             Some(Named::F10) if mods.shift() => return self.du_context_menu(),
             Some(Named::ContextMenu) => return self.du_context_menu(),
-            Some(Named::Backspace) => self.du_zoom(|t, _, z| zoom_out_target(t, z)),
+            Some(Named::Backspace) => {
+                let zoomed = self.ws.screen.disk_usage().and_then(|d| d.scanned.as_ref()).is_some_and(|s| s.zoom != ROOT);
+                if !zoomed {
+                    return self.du_scan_parent();
+                }
+                self.du_zoom(|t, _, z| zoom_out_target(t, z))
+            }
             Some(Named::Enter) if mods.control() => return self.du_go_to(),
             Some(Named::Enter) => self.du_outline(|o, t, c| o.toggle_at(t, c, c)),
             Some(Named::ArrowDown) => self.du_move(1),
@@ -1311,6 +1364,10 @@ impl App {
                 "Map: {} \u{b7} Backspace one level out \u{b7} Shift+Z whole tree",
                 remote::display(&s.tree.path(&d.root, s.zoom))
             ),
+            Some(_) if scan_parent(&d.root).is_some() => {
+                "Map: whole tree \u{b7} Z on a folder shows only that folder \u{b7} Backspace scans the folder above"
+                    .to_owned()
+            }
             Some(_) => "Map: whole tree \u{b7} Z on a folder shows only that folder".to_owned(),
             None => "Map".to_owned(),
         };
@@ -2276,5 +2333,23 @@ mod tests {
     fn shares_of_the_parent() {
         assert_eq!(share(0, 0), 0.0);
         assert_eq!(share(25, 100), 0.25);
+    }
+
+    #[test]
+    fn backspace_scans_the_folder_above_up_to_a_drive_or_share() {
+        let up = |p: &str| scan_parent(Path::new(p)).map(|p| p.to_string_lossy().into_owned());
+        assert_eq!(up(r"D:\Games\Steam").as_deref(), Some(r"D:\Games"));
+        assert_eq!(up(r"D:\Games").as_deref(), Some(r"D:\"));
+        assert_eq!(up(r"D:\"), None, "a drive's root is the top");
+        assert_eq!(up(r"D:\a.zip\docs").as_deref(), Some(r"D:\a.zip"), "out of a folder in an archive");
+        assert_eq!(up(r"D:\a.zip").as_deref(), Some(r"D:\"), "out of the archive");
+        assert_eq!(up(r"\\nas\media\films").as_deref(), Some(r"\\nas\media\"));
+        assert_eq!(up(r"\\nas\media"), None, "not up to the server's share list");
+        assert_eq!(up("sftp://host/srv/www").as_deref(), Some("sftp://host/srv"));
+        assert_eq!(up("sftp://host/srv").map(|p| rc_core::remote::split(Path::new(&p)).unwrap().1), Some("/".into()));
+        assert_eq!(up("sftp://host/"), None, "a server's root is the top");
+        let phone = rc_core::mtp::path_of("Pixel", "Internal storage/DCIM");
+        assert_eq!(scan_parent(&phone), Some(rc_core::mtp::path_of("Pixel", "Internal storage")));
+        assert_eq!(scan_parent(&rc_core::mtp::path_of("Pixel", "")), None, "not up to the device list");
     }
 }
