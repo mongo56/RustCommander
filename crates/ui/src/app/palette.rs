@@ -115,7 +115,7 @@ pub(super) fn group_of(cmd: Command) -> Group {
         | BranchView => {
             Group::View
         }
-        CompareDirs | CompareDirsOptions | SyncFolders | CompareFiles | CalcChecksum | VerifyChecksum | FindFiles
+        CompareDirs | CompareDirsOptions | SyncFolders | CompareFiles | DetachDiff | CalcChecksum | VerifyChecksum | FindFiles
         | DiskUsage => Group::Tools,
         NewTab | CloseTab | NextTab | PrevTab | OpenInNewTab => Group::Tabs,
         InternalTerminal | DropTerminal | ToggleTerminal | DetachTerminal | NewTerminal | NextTerminal | PrevTerminal | CloseTerminal

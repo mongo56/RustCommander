@@ -9,7 +9,7 @@ use super::*;
 use crate::theme::filled;
 use iced::widget::text::{Span, Wrapping};
 use iced::widget::{center, column, container, mouse_area, responsive, rich_text, row, text, Column};
-use iced::{Alignment, Color, Element, Font, Length};
+use iced::{Alignment, Color, Element, Font, Length, Size};
 use rc_core::diff::{self as fdiff, BinaryDiff, Reason, RowKind, TextDiff};
 use rc_core::viewer::{self, HEX_WIDTH};
 
@@ -53,9 +53,22 @@ pub(super) struct FileDiff {
     block: Option<usize>,
     /// Stops a running byte comparison.
     cancel: Arc<AtomicBool>,
+    /// The window of its own it shows in (`DetachDiff`); `None`: the main window.
+    pub(super) window: Option<window::Id>,
 }
 
 impl FileDiff {
+    /// Stops the comparison (the tool is closing).
+    pub(super) fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// The two file names, for a window title.
+    pub(super) fn title(&self) -> String {
+        let name = |p: &PathBuf| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+        format!("{} / {}", name(&self.paths[0]), name(&self.paths[1]))
+    }
+
     fn outcome(&self) -> Option<&fdiff::Outcome> {
         match &self.content {
             Content::Loaded(o) => Some(o),
@@ -106,6 +119,7 @@ impl App {
             left: 0,
             block: None,
             cancel: cancel.clone(),
+            window: None,
         })));
         let [a, b] = paths;
         Task::perform(
@@ -127,7 +141,7 @@ impl App {
 
     pub(super) fn close_file_diff(&mut self) {
         if let Some(d) = self.screen.take_file_diff() {
-            d.cancel.store(true, Ordering::Relaxed);
+            d.stop();
         }
     }
 
@@ -151,13 +165,34 @@ impl App {
         Task::none()
     }
 
+    /// The size of the window the comparison shows in.
+    fn diff_window(&self, d: &FileDiff) -> Size {
+        self.tool_window_size(d.window).unwrap_or(Size::new(self.window_width, self.window_height))
+    }
+
     fn diff_rows(&self) -> usize {
-        ((self.window_height - CHROME_H) / LINE_H).floor().max(1.0) as usize
+        let size = self.screen.file_diff().map_or(Size::new(self.window_width, self.window_height), |d| self.diff_window(d));
+        ((size.height - CHROME_H) / LINE_H).floor().max(1.0) as usize
     }
 
     /// Text columns per side.
-    fn diff_cols(&self) -> usize {
-        ((self.window_width / 2.0 - 24.0) / CHAR_W).floor().max(10.0) as usize - GUTTER
+    fn diff_cols(&self, d: &FileDiff) -> usize {
+        ((self.diff_window(d).width / 2.0 - 24.0) / CHAR_W).floor().max(10.0) as usize - GUTTER
+    }
+
+    /// `DetachDiff`: the open comparison into a window of its own (the panels
+    /// show again); from the panels, the files to compare there, in a new window.
+    pub(super) fn detach_diff(&mut self) -> Task<Message> {
+        if self.tool_window.is_some() {
+            return Task::none();
+        }
+        let load = match self.screen {
+            Some(Screen::FileDiff(_)) => Task::none(),
+            None => self.open_file_diff(),
+            Some(_) => return Task::none(),
+        };
+        let Some(d) = self.screen.take_file_diff() else { return load };
+        self.open_tool_window(Screen::FileDiff(Box::new(d)), load)
     }
 
     fn diff_scroll(&mut self, delta: isize) {
@@ -197,9 +232,15 @@ impl App {
         ("P, Shift+Space, Backspace", "Previous difference"),
         ("Up, Down, PgUp, PgDn, Home, End", "Scroll"),
         ("Left, Right", "Scroll sideways"),
+        ("D", "Move the comparison to a window of its own"),
     ];
 
-    pub(super) fn file_diff_key(&mut self, named: Option<Named>, key: &keyboard::Key, mods: keyboard::Modifiers) {
+    pub(super) fn file_diff_key(
+        &mut self,
+        named: Option<Named>,
+        key: &keyboard::Key,
+        mods: keyboard::Modifiers,
+    ) -> Task<Message> {
         let rows = self.diff_rows() as isize;
         let ch = match key {
             keyboard::Key::Character(c) if !mods.control() && !mods.alt() => Some(c.to_lowercase()),
@@ -227,11 +268,14 @@ impl App {
             (Some(Named::Space), _) => self.diff_jump(!shift),
             (_, Some("n")) => self.diff_jump(true),
             (Some(Named::Backspace), _) | (_, Some("p")) => self.diff_jump(false),
+            (_, Some("d")) if self.screen.file_diff().is_some_and(|d| d.window.is_none()) => return self.detach_diff(),
             _ => {}
         }
+        Task::none()
     }
 
     pub(super) fn file_diff_view<'a>(&'a self, d: &'a FileDiff) -> Element<'a, Message> {
+        let window = self.diff_window(d);
         let side_info = |i: usize| -> String {
             match d.outcome() {
                 Some(fdiff::Outcome::Text(t)) => {
@@ -250,7 +294,7 @@ impl App {
             let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
             // Long folders keep their end (text in a row wraps instead of
             // clipping): roughly what fits beside the name and sizes.
-            let room = ((self.window_width / 2.0 - 220.0) / 6.5 - name.chars().count() as f32).max(8.0) as usize;
+            let room = ((window.width / 2.0 - 220.0) / 6.5 - name.chars().count() as f32).max(8.0) as usize;
             let folder = tail(&folder, room);
             container(
                 row![
@@ -290,8 +334,8 @@ impl App {
             (&["P", "Shift+Space"], "previous"),
             (&["\u{2191}\u{2193}", "PgUp", "PgDn"], "scroll"),
         ];
-        let help = theme::key_hints_row(HINTS, self.window_width - 24.0 - 16.0 - summary.chars().count() as f32 * 7.0);
-        let footer = row![
+        let help = theme::key_hints_row(HINTS, window.width - 24.0 - 16.0 - summary.chars().count() as f32 * 7.0);
+        let mut footer = row![
             text(summary).size(12).color(match tone {
                 Tone::Error => theme::c().error,
                 Tone::Success => theme::c().success,
@@ -300,6 +344,15 @@ impl App {
             help,
         ]
         .spacing(16);
+        // Over the panels: a button that moves it into a window of its own (D).
+        if d.window.is_none() {
+            let detach = iced::widget::button(text("Window").size(12).wrapping(Wrapping::None))
+                .on_press(Message::Run(Command::DetachDiff))
+                .padding([0, 8])
+                .style(theme::flat);
+            let tip = "Move the comparison to a window of its own (D)".to_owned();
+            footer = footer.push(Self::tipped_text(detach.into(), tip, iced::widget::tooltip::Position::Bottom));
+        }
         let footer = container(footer).padding([4, 12]).width(Length::Fill).clip(true).style(filled(theme::c().header));
         container(column![header, body, footer])
             .width(Length::Fill)
@@ -309,7 +362,7 @@ impl App {
     }
 
     fn diff_body<'a>(&'a self, d: &'a FileDiff, o: &'a fdiff::Outcome) -> Element<'a, Message> {
-        let cols = self.diff_cols();
+        let cols = self.diff_cols(d);
         let current = d.block.map(|b| {
             let blocks = o.blocks();
             blocks[b]..blocks.get(b + 1).copied().unwrap_or(usize::MAX)

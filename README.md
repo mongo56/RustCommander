@@ -28,7 +28,7 @@ with a modern, minimalist look. Written in Rust with [iced](https://iced.rs).
 - File clipboard: Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste files, also with Explorer
 - Inline rename (F2) and multi-rename with masks and live preview (Ctrl+M)
 - Find files (Ctrl+F) by name, mask or regex and by content, also inside archives and on servers
-- Compare files side by side (Alt+F2)
+- Compare files side by side (Alt+F2); D or the Window button moves the comparison to a window of its own (`cm_DetachDiff`)
 - Synchronize folders (Alt+Shift+F2): recursive compare, two-way, mirror or update, confirmed before it copies or recycles
 - Undo (Ctrl+Z) for rename, multi-rename, moves on the same drive, new folders and files, copies and recycling
 - Find duplicate files (in Find files): by size, then hash; mark them and send them to a panel

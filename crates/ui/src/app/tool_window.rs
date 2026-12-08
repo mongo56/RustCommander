@@ -91,7 +91,7 @@ impl App {
 
     /// Opens a window showing `screen`; `task` is the tool's pending work
     /// (its messages go to the new window).
-    fn open_tool_window(&mut self, mut screen: Screen, task: Task<Message>) -> Task<Message> {
+    pub(in crate::app) fn open_tool_window(&mut self, mut screen: Screen, task: Task<Message>) -> Task<Message> {
         let kind = kind(&screen);
         // Where the last one of its kind was, unless one is open there now.
         let place = self.tool_places.get(kind).copied().filter(|_| !self.tool_windows.values().any(|w| w.kind == kind));
@@ -111,9 +111,13 @@ impl App {
             ..Default::default()
         });
         let mut restore = Task::none();
-        if let Screen::Viewer(v) = &mut screen {
-            v.window = Some(id);
-            restore = v.restore_scroll();
+        match &mut screen {
+            Screen::Viewer(v) => {
+                v.window = Some(id);
+                restore = v.restore_scroll();
+            }
+            Screen::FileDiff(d) => d.window = Some(id),
+            _ => {}
         }
         let w = ToolWindow { screen: Some(screen), kind, size, mouse: Point::ORIGIN, focused: false, note_gen: 0 };
         self.tool_windows.insert(id, w);
@@ -161,8 +165,10 @@ impl App {
     /// main window gets the focus.
     fn close_tool_window(&mut self, id: window::Id) -> Task<Message> {
         let Some(mut w) = self.tool_windows.remove(&id) else { return Task::none() };
-        if let Some(Screen::Viewer(v)) = &mut w.screen {
-            v.cancel_search();
+        match &mut w.screen {
+            Some(Screen::Viewer(v)) => v.cancel_search(),
+            Some(Screen::FileDiff(d)) => d.stop(),
+            _ => {}
         }
         self.read_tool_place(id, w.kind).chain(window::close(id)).chain(window::gain_focus(self.main_window))
     }
@@ -239,6 +245,7 @@ impl App {
     pub(in crate::app) fn tool_window_view(&self, id: window::Id) -> Element<'_, Message> {
         let view = match self.tool_windows.get(&id).and_then(|w| w.screen.as_ref()) {
             Some(Screen::Viewer(v)) => self.viewer_view(v),
+            Some(Screen::FileDiff(d)) => self.file_diff_view(d),
             _ => sized_space(Length::Fill, Length::Fill).into(),
         };
         let view: Element<'_, Message> = container(view).width(Length::Fill).height(Length::Fill).into();
@@ -250,6 +257,7 @@ impl App {
         let w = self.tool_windows.get(&id)?;
         Some(match &w.screen {
             Some(Screen::Viewer(v)) => format!("{} - RustCommander Viewer", v.file_name()),
+            Some(Screen::FileDiff(d)) => format!("{} - RustCommander Compare", d.title()),
             _ => "RustCommander".to_owned(),
         })
     }

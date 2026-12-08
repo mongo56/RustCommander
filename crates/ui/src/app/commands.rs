@@ -55,6 +55,7 @@ impl App {
             }
             MultiRename => return self.open_multi_rename(),
             CompareFiles => return self.open_file_diff(),
+            DetachDiff => return self.detach_diff(),
             FindFiles => return self.open_find(),
             SyncFolders => return self.open_sync(),
             BranchView => return self.branch_view(),

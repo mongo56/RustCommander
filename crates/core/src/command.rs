@@ -110,6 +110,10 @@ commands! {
             "Synchronize folders: compare the two panels' folders recursively and copy the differences", "Sync";
         /// Side-by-side diff of two files (Alt+F2).
         CompareFiles => "cm_CompareFilesByContent", "Compare two files by content, side by side", "CmpFiles";
+        /// Move the open file comparison into a window of its own (from the
+        /// panels: compare the files to compare in a new window).
+        DetachDiff => "cm_DetachDiff", "Compare files in a window of its own (moves an open comparison there)",
+            "CmpWin";
         /// SHA-256 of the selected files, with a dialog to copy or save them.
         CalcChecksum => "cm_CalcChecksum", "Calculate the SHA-256 checksum of the selected files (copy or save as .sha256)", "Checksum";
         /// Check the files listed in the .sha256 file under the cursor.

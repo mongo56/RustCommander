@@ -55,10 +55,7 @@ impl App {
             Some(Screen::Sync(_)) => self.sync_key(named, key, mods),
             Some(Screen::DiskUsage(_)) => self.disk_usage_key(named, key, mods),
             Some(Screen::Connect(_)) => self.connect_key(named, key, mods, captured),
-            Some(Screen::FileDiff(_)) => {
-                self.file_diff_key(named, key, mods);
-                Task::none()
-            }
+            Some(Screen::FileDiff(_)) => self.file_diff_key(named, key, mods),
             // Keys the search box used must not act again: in a fast
             // burst its submit (closing the box) is handled before the
             // typed letters arrive here.
