@@ -561,6 +561,9 @@ pub struct VirtualDrop {
     pub count: usize,
     /// Where it was dropped, in logical pixels of the window's client area.
     pub position: Option<(f32, f32)>,
+    /// The window it was dropped on (its handle, as given to
+    /// [`accept_virtual_drops`]).
+    pub window: isize,
 }
 
 /// Lets `window` (the main window, on its thread) take drops of virtual

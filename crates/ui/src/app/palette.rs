@@ -124,7 +124,7 @@ pub(super) fn group_of(cmd: Command) -> Group {
         | MoveTerminalUp | MoveTerminalDown | ZoomTerminalPane | TerminalZoomIn | TerminalZoomOut | TerminalZoomReset
         | Terminal => Group::Terminal,
         Connect | Disconnect | Network | Devices => Group::Network,
-        EditConfig | Configuration | CommandPalette | Help | CheckForUpdates | Quit => Group::App,
+        NewWindow | CloseWindow | EditConfig | Configuration | CommandPalette | Help | CheckForUpdates | Quit => Group::App,
     }
 }
 

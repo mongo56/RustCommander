@@ -12,7 +12,7 @@ use crate::theme::{hspace};
 use iced::widget::operation;
 use crate::theme::filled;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, checkbox, column, container, mouse_area, responsive, row, text, text_input, Column, Row};
+use iced::widget::{button, checkbox, column, container, mouse_area, row, text, text_input, Column, Row};
 use iced::{Alignment, Element, Length};
 use rc_core::duplicates::{self, Group};
 use rc_core::panel::visible_start;
@@ -162,7 +162,7 @@ impl FindFiles {
         }
     }
 
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         if let Some(cancel) = self.running.take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -640,7 +640,7 @@ impl App {
         .padding([3, 14])
         .style(filled(colors.header));
 
-        let list = responsive(move |size| {
+        let list = self.responsive(move |size| {
             let rows = (size.height / ROW_H).floor().max(1.0) as usize;
             let start = visible_start(f.top, f.cursor, rows, f.len());
             let end = (start + rows).min(f.len());

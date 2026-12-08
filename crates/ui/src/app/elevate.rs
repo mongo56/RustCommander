@@ -85,6 +85,7 @@ impl App {
             id,
             title,
             done_verb,
+            window: self.ws.id,
             source_side: None,
             handle,
             progress: Progress::default(),

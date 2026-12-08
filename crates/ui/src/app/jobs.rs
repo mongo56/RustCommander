@@ -26,6 +26,7 @@ impl App {
             id,
             title,
             done_verb,
+            window: self.ws.id,
             source_side: (!overwrite).then_some(self.ws.active),
             handle,
             progress: Progress::default(),
@@ -54,35 +55,57 @@ impl App {
             JobEvent::Finished(outcome) => {
                 let Some(pos) = self.jobs.iter().position(|j| j.id == id) else { return Task::none() };
                 let job = self.jobs.remove(pos);
-                let mut outcome = outcome;
-                self.push_undo(outcome.undo.take());
-                if let Some(side) = job.source_side.filter(|_| outcome.errors.is_empty() && !outcome.cancelled && outcome.skipped == 0) {
-                    self.panel_mut(side).deselect_all();
-                }
-                self.read_space_again();
-                self.reload_panels();
-                if let Some((side, name)) = job.focus.filter(|_| outcome.errors.is_empty()) {
-                    self.focus_after_reload(side, &name);
-                }
-                let mut status = summarize(job.done_verb, &outcome);
-                if job.elevated {
-                    status.0.insert_str(0, "As administrator (can't be undone): ");
-                }
-                self.ws.status = Some(status);
-                let task = self.archive_edit_job_done(id, &outcome);
-                let du = self.du_job_done(id, self.ws.status.clone());
-                let next = self.sync_job_done(id, &outcome);
-                self.after_change();
-                let elevate = match &job.retry {
-                    Some(retry) if !outcome.denied.is_empty() && !outcome.cancelled => {
-                        self.offer_elevation(retry, &outcome.denied)
-                    }
-                    _ => Task::none(),
-                };
-                return Task::batch([task, du, next, elevate]);
+                // The other main windows show the changes too.
+                let others: Vec<_> = self.ws.ids().into_iter().filter(|&w| w != job.window).collect();
+                let reload: Vec<_> = others
+                    .into_iter()
+                    .map(|w| {
+                        self.in_window(w, |app| {
+                            app.reload_panels();
+                            app.after_change();
+                            Task::none()
+                        })
+                    })
+                    .collect();
+                // It reports in its own window, or in the home window once that closed.
+                let open = self.ws.has(job.window);
+                let window = if open { job.window } else { self.ws.home() };
+                let done = self.in_window(window, |app| app.job_finished(id, job, outcome, open));
+                return Task::batch(reload.into_iter().chain([done]));
             }
         }
         Task::none()
+    }
+
+    /// Job `id` finished in the current window; `own`: the window it was
+    /// started in (else its sides aren't meant).
+    fn job_finished(&mut self, id: u64, job: RunningJob, mut outcome: Outcome, own: bool) -> Task<Message> {
+        self.push_undo(outcome.undo.take());
+        let clean = outcome.errors.is_empty() && !outcome.cancelled && outcome.skipped == 0;
+        if let Some(side) = job.source_side.filter(|_| own && clean) {
+            self.panel_mut(side).deselect_all();
+        }
+        self.read_space_again();
+        self.reload_panels();
+        if let Some((side, name)) = job.focus.filter(|_| own && outcome.errors.is_empty()) {
+            self.focus_after_reload(side, &name);
+        }
+        let mut status = summarize(job.done_verb, &outcome);
+        if job.elevated {
+            status.0.insert_str(0, "As administrator (can't be undone): ");
+        }
+        self.ws.status = Some(status);
+        let task = self.archive_edit_job_done(id, &outcome);
+        let du = self.du_job_done(id, self.ws.status.clone());
+        let next = self.sync_job_done(id, &outcome);
+        self.after_change();
+        let elevate = match &job.retry {
+            Some(retry) if !outcome.denied.is_empty() && !outcome.cancelled => {
+                self.offer_elevation(retry, &outcome.denied)
+            }
+            _ => Task::none(),
+        };
+        Task::batch([task, du, next, elevate])
     }
 
     pub(in crate::app) fn job(&mut self, id: u64) -> Option<&mut RunningJob> {

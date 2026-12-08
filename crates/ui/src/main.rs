@@ -129,26 +129,10 @@ fn main() -> iced::Result {
     // Temp copies of files in archives or on servers left by earlier runs.
     std::thread::spawn(|| rc_core::vfs::clean_temp(rc_core::vfs::TEMP_MAX_AGE));
     startup::mark("config ready");
-    let size = session.as_ref().map_or(iced::Size::new(1280.0, 800.0), |s| {
-        iced::Size::new(s.width.max(400.0), s.height.max(300.0))
-    });
+    let size = session.as_ref().map_or(iced::Size::new(1280.0, 800.0), |s| iced::Size::new(s.width, s.height));
     let hidden = app::hidden_until_placed(&session);
     let session = std::cell::Cell::new(session);
-    let window = iced::window::Settings {
-        size,
-        min_size: Some(iced::Size::new(640.0, 400.0)),
-        icon: icon::window_icon(),
-        visible: !hidden,
-        // Windows 11: round the corners explicitly (the system default does for normal windows).
-        #[cfg(windows)]
-        platform_specific: iced::window::settings::platform::PlatformSpecific {
-            corner_preference: iced::window::settings::platform::CornerPreference::Round,
-            ..Default::default()
-        },
-        // Closing goes through the app so it can save the session.
-        exit_on_close_request: false,
-        ..Default::default()
-    };
+    let window = app::main_window_settings(size, !hidden);
     let window = std::cell::Cell::new(Some(window));
     // A daemon, so more windows can be opened (it opens none itself: `App::new`
     // opens the main one, and quitting ends with `iced::exit`).

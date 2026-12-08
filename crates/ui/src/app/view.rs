@@ -8,7 +8,7 @@ use crate::scroll_layer;
 use crate::theme::filled;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, center, checkbox, column, container, image, mouse_area, opaque, progress_bar, responsive, row,
+    button, center, checkbox, column, container, image, mouse_area, opaque, progress_bar, row,
     stack, text, text_input, tooltip, Column, Row,
 };
 use iced::{Alignment, Element, Length, Padding, Vector};
@@ -693,7 +693,7 @@ impl App {
     fn list_rows(&self, side: usize, active: bool) -> Element<'_, Message> {
         let panel = self.panel(side);
         let row_h = self.row_h();
-        responsive(move |size| {
+        self.responsive(move |size| {
             self.ws.list_h[side].set(size.height);
             let rows = ((size.height / row_h).floor() as usize).max(1);
             let len = panel.entries.len();

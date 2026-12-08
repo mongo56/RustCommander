@@ -11,7 +11,7 @@ use crate::theme::{hspace, vspace, sized_space};
 use iced::widget::operation;
 use crate::hotlist::{self, HotItem, TreeRow};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, image, mouse_area, opaque, responsive, row, text, text_input, tooltip, Column, Row};
+use iced::widget::{button, column, container, image, mouse_area, opaque, row, text, text_input, tooltip, Column, Row};
 use iced::{Alignment, Color, Element, Length, Padding};
 use crate::theme::filled;
 use std::cell::{Cell, RefCell};
@@ -1144,7 +1144,7 @@ impl App {
             .into()
         } else {
             let rows = std::rc::Rc::new(rows);
-            responsive(move |size| {
+            self.responsive(move |size| {
                 let fit = ((size.height / ROW_H).floor() as usize).max(1);
                 self.ws.tree.fit.set(fit);
                 let len = rows.len();

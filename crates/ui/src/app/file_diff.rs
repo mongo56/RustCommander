@@ -8,7 +8,7 @@
 use super::*;
 use crate::theme::filled;
 use iced::widget::text::{Span, Wrapping};
-use iced::widget::{center, column, container, mouse_area, responsive, rich_text, row, text, Column};
+use iced::widget::{center, column, container, mouse_area, rich_text, row, text, Column};
 use iced::{Alignment, Color, Element, Font, Length, Size};
 use rc_core::diff::{self as fdiff, BinaryDiff, Reason, RowKind, TextDiff};
 use rc_core::viewer::{self, HEX_WIDTH};
@@ -367,7 +367,7 @@ impl App {
             let blocks = o.blocks();
             blocks[b]..blocks.get(b + 1).copied().unwrap_or(usize::MAX)
         });
-        responsive(move |size| {
+        self.responsive(move |size| {
             let rows = (size.height / LINE_H).ceil() as usize;
             // The last row may be cut off: the bar counts whole rows.
             let full = (size.height / LINE_H).floor().max(1.0);

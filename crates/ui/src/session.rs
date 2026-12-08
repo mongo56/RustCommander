@@ -85,6 +85,38 @@ pub struct Session {
     /// Editor setting from older versions; read once to seed `config.toml`.
     #[serde(default, skip_serializing)]
     pub editor: String,
+    /// The other main windows (`NewWindow`); the fields above are the
+    /// first one's. Older files lack them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<MainWindowState>,
+}
+
+/// A main window other than the first: its panels and place.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MainWindowState {
+    #[serde(default = "default_width")]
+    pub width: f32,
+    #[serde(default = "default_height")]
+    pub height: f32,
+    /// Active side: 0 = left, 1 = right.
+    #[serde(default)]
+    pub active: usize,
+    #[serde(default = "default_split")]
+    pub split: f32,
+    #[serde(default)]
+    pub left: SideState,
+    #[serde(default)]
+    pub right: SideState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowState>,
+}
+
+fn default_width() -> f32 {
+    1280.0
+}
+
+fn default_height() -> f32 {
+    800.0
 }
 
 fn is_zero(n: &i32) -> bool {
@@ -256,6 +288,15 @@ mod tests {
             du_split: 0.65,
             columns: [45.0, 95.0, 150.0],
             editor: r#""my editor.exe" -n %1"#.into(),
+            windows: vec![MainWindowState {
+                width: 900.0,
+                height: 600.0,
+                active: 1,
+                split: 0.4,
+                left: SideState { current: 1, tabs: vec![TabState::from_panel(&Panel::unlisted(&dir)); 2] },
+                right: SideState::default(),
+                window: Some(WindowState { left: 50, top: 60, right: 950, bottom: 660, maximized: false }),
+            }],
         };
         let text = toml::to_string_pretty(&session).unwrap();
         let back: Session = toml::from_str(&text).unwrap();
@@ -273,6 +314,13 @@ mod tests {
         assert_eq!(back.terminal_window.map(|w| (w.left, w.bottom)), Some((1300, 550)));
         assert!(back.terminal_detached);
         assert_eq!(back.tool_windows.get("viewer").map(|w| (w.top, w.maximized)), Some((20, true)));
+        // The second main window.
+        let w = &back.windows[0];
+        assert_eq!((back.windows.len(), w.width, w.height, w.active, w.split), (1, 900.0, 600.0, 1, 0.4));
+        assert_eq!((w.left.current, w.left.tabs.len(), w.left.tabs[1].path.clone()), (1, 2, dir.clone()));
+        assert_eq!(w.window.map(|p| (p.left, p.bottom)), Some((50, 660)));
+        let single = toml::to_string_pretty(&Session { windows: Vec::new(), ..back.clone() }).unwrap();
+        assert!(!single.contains("[[windows]]"), "{single}");
         let docked = toml::to_string_pretty(&Session {
             terminal_detached: false,
             terminal_window: None,
@@ -330,6 +378,8 @@ mod tests {
         assert!(!session.hide_left);
         assert_eq!(session.tree_width, DEFAULT_TREE_WIDTH);
         assert_eq!(session.columns, DEFAULT_COLUMNS);
+        // One main window only.
+        assert!(session.windows.is_empty());
         // Saved again, plain folders keep the old form.
         let saved = toml::to_string_pretty(&session).unwrap();
         assert!(saved.contains("Users"), "{saved}");

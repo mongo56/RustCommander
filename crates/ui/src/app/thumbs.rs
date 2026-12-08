@@ -18,7 +18,7 @@ use super::*;
 use crate::theme::{sized_space};
 use crate::theme::filled;
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, image as image_widget, mouse_area, responsive, Column, Row};
+use iced::widget::{column, container, image as image_widget, mouse_area, Column, Row};
 use iced::{Alignment, Border, ContentFit, Element, Length};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
@@ -272,7 +272,7 @@ impl App {
         let panel = self.panel(side);
         let size = self.thumb_size() as f32;
         let icons_only = vfs::in_archive(&panel.path);
-        responsive(move |area| {
+        self.responsive(move |area| {
             let width = (area.width - scrollbar::WIDTH).max(1.0);
             self.ws.thumbs.area[side].set((width, area.height));
             let (cols, rows) = grid_dims(width, area.height, size);

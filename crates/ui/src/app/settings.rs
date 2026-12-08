@@ -14,7 +14,7 @@ use crate::config::Edit;
 use crate::theme::filled;
 use iced::widget::scrollable::RelativeOffset;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, checkbox, column, container, mouse_area, responsive, row, text, tooltip, Column, Row};
+use iced::widget::{button, checkbox, column, container, mouse_area, row, text, tooltip, Column, Row};
 use iced::{Alignment, Element, Length};
 
 const ROW_H: f32 = 26.0;
@@ -1183,7 +1183,7 @@ impl App {
     pub(super) fn settings_view<'a>(&'a self, s: &'a Settings) -> Element<'a, Message> {
         // The software renderer redraws a page switch in one piece, not in 50 to 200 damage
         // rectangles of about 5 ms each (see `scroll_layer::keyed`).
-        crate::scroll_layer::keyed(responsive(move |size| self.settings_build(s, size.width)).into(), s.page.index() as f32)
+        crate::scroll_layer::keyed(self.responsive(move |size| self.settings_build(s, size.width)).into(), s.page.index() as f32)
     }
 
     fn settings_build<'a>(&'a self, s: &'a Settings, width: f32) -> Element<'a, Message> {

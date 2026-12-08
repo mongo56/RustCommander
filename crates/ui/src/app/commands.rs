@@ -49,6 +49,8 @@ impl App {
             Quit => return self.request_quit(),
             View => return self.view_file(),
             DetachViewer => return self.detach_viewer(),
+            NewWindow => return self.new_window(),
+            CloseWindow => return self.close_window(),
             QuickView => {
                 self.toggle_quick_view();
                 return Task::none();

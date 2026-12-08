@@ -262,7 +262,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
         let kept = data.as_ref().and_then(keep);
         let taken = kept.is_some_and(|(id, count)| {
             let position = (self.hwnd != 0).then(|| client_point(self.hwnd, *pt)).flatten();
-            let sent = (self.send)(VirtualDrop { id, count, position });
+            let sent = (self.send)(VirtualDrop { id, count, position, window: self.hwnd });
             if !sent {
                 discard(id);
             }

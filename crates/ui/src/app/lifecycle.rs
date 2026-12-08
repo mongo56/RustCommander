@@ -3,18 +3,20 @@
 use super::*;
 
 impl App {
+    /// The session: the first main window's state in the old fields, the
+    /// other windows' in `windows`.
     fn session(&self) -> Session {
-        let side = |s: &Side| SideState { current: s.current, tabs: s.tabs.iter().map(TabState::from_panel).collect() };
+        let first = self.ws.all().next().expect("a main window");
         Session {
-            width: self.ws.window_width,
-            height: self.ws.window_height,
-            active: self.ws.active,
-            left: side(&self.ws.sides[0]),
-            right: side(&self.ws.sides[1]),
+            width: first.window_width,
+            height: first.window_height,
+            active: first.active,
+            left: workspace::side_state(&first.sides[0]),
+            right: workspace::side_state(&first.sides[1]),
             hotlist: self.hotlist.clone(),
-            hotlist_tree: self.ws.tree.shown,
-            hide_left: self.ws.tree.hide_left,
-            tree_width: self.ws.tree.width,
+            hotlist_tree: first.tree.shown,
+            hide_left: first.tree.hide_left,
+            tree_width: first.tree.width,
             compare: self.compare_unsaved,
             recent_commands: self.recent_commands.iter().map(|c| c.id().to_owned()).collect(),
             skipped_update: self.skipped_update.clone(),
@@ -25,11 +27,12 @@ impl App {
             tool_windows: self.tool_places.iter().map(|(k, p)| (k.clone(), (*p).into())).collect(),
             panel_zoom: self.panel_zoom,
             hide_markdown_toc: !self.md_toc,
-            split: self.ws.split,
+            split: first.split,
             du_split: self.du_split,
             columns: self.columns,
-            window: self.ws.placement.map(Into::into),
+            window: first.placement.map(Into::into),
             editor: String::new(),
+            windows: self.window_states(),
         }
     }
 
@@ -134,11 +137,11 @@ impl App {
         }
     }
 
-    /// Reads the window position, then saves the session and exits
+    /// Reads the windows' positions, then saves the session and exits
     /// (`Message::Quit`).
     pub(in crate::app) fn quit(&self) -> Task<Message> {
         self.net.cancel();
-        let main = window::run(self.ws.id, |h| rc_platform::window_placement(native_handle(h))).map(Message::Quit);
+        let main = self.read_window_places().chain(Task::done(Message::Quit(None)));
         // The detached terminal's and the tool windows' places first, for the session.
         let tools = self.read_tool_places();
         match &self.term_win {

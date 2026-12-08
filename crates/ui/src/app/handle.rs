@@ -24,6 +24,9 @@ impl App {
             }
             Message::WindowFocused => {
                 self.ws.focused = true;
+                // Messages for no window in particular now run in this one.
+                let id = self.ws.id;
+                self.ws.set_home(id);
                 self.term_looked_at();
             }
             Message::WindowUnfocused => self.ws.focused = false,
@@ -378,7 +381,7 @@ impl App {
                 }
                 return focus.chain(self.open_transfer(false, sources, &target));
             }
-            Message::VirtualDropped(drop) => return self.virtual_drop(drop),
+            Message::VirtualDropped(drop) => return self.virtual_dropped(drop),
             // Ctrl+wheel zooms the file lists (one step a notch).
             Message::Wheel(_, lines) if self.ws.modifiers.control() => {
                 let step = lines.round() as i32;
@@ -438,7 +441,13 @@ impl App {
                 self.focus_panel(side);
                 self.panel_mut(side).sort_by(key);
             }
-            Message::CloseRequested => return self.request_quit(),
+            Message::CloseRequested => return self.close_window(),
+            Message::WindowReady(id, hwnd) => {
+                if let Some(ws) = self.ws.get_mut(id) {
+                    ws.hwnd = Some(hwnd);
+                }
+            }
+            Message::WindowPlaced(id, place) => self.window_placed(id, place),
             Message::Quit(placement) => {
                 if placement.is_some() {
                     self.ws.placement = placement;

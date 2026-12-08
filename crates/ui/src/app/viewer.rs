@@ -1892,7 +1892,7 @@ impl App {
 
     fn text_body<'a>(&'a self, v: &'a Viewer, doc: &'a Document) -> Element<'a, Message> {
         let cols = self.cols_of(v);
-        responsive(move |size| {
+        self.responsive(move |size| {
             let rows = (size.height / LINE_H).ceil() as usize;
             let sel = v.sel.filter(|s| !s.is_empty()).map(|s| s.range());
             let lines: Vec<Element<'a, Message>> = match v.mode {

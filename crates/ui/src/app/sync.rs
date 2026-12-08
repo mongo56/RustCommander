@@ -14,7 +14,7 @@ use super::*;
 use crate::theme::{hspace, vspace};
 use crate::theme::filled;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, checkbox, column, container, mouse_area, responsive, row, text, Column, Row};
+use iced::widget::{button, checkbox, column, container, mouse_area, row, text, Column, Row};
 use iced::{Alignment, Color, Element, Length};
 use rc_core::panel::visible_start;
 use rc_core::sync::{self, Action, Comparison, Mode, State, Summary};
@@ -133,7 +133,7 @@ impl SyncTool {
         NoteState { cursor: (self.cursor, 0), pending: self.running.is_some() || self.confirm, note: &mut self.note }
     }
 
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         if let Some(cancel) = self.running.take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -678,7 +678,7 @@ impl App {
         let body: Element<'a, Message> = if t.confirm {
             self.sync_confirm_view(t)
         } else {
-            let list = responsive(move |size| {
+            let list = self.responsive(move |size| {
                 let rows = (size.height / ROW_H).floor().max(1.0) as usize;
                 let len = t.visible.len();
                 let start = visible_start(t.top, t.cursor, rows, len);

@@ -422,7 +422,7 @@ const DEFAULTS: &[(&str, Command)] = {
         ("shift+f2", CompareDirs),
         ("ctrl+f3", SortBy(SortKey::Name)),
         ("ctrl+f4", SortBy(SortKey::Ext)),
-        ("alt+f4", Quit),
+        ("alt+f4", CloseWindow),
         ("shift+f4", EditNew),
         ("ctrl+f5", SortBy(SortKey::Modified)),
         ("alt+f5", Pack),
@@ -484,6 +484,7 @@ const DEFAULTS: &[(&str, Command)] = {
         ("ctrl+shift+f", Disconnect),
         ("ctrl+shift+d", HotlistTree),
         ("ctrl+shift+a", SetAttrib),
+        ("ctrl+shift+n", NewWindow),
     ]
 };
 
@@ -603,7 +604,7 @@ mod tests {
             ("ctrl+f3", Some(SortBy(SortKey::Name))),
             ("f4", Some(Edit)),
             ("shift+f4", Some(EditNew)),
-            ("alt+f4", Some(Quit)),
+            ("alt+f4", Some(CloseWindow)),
             ("ctrl+f4", Some(SortBy(SortKey::Ext))),
             ("f5", Some(Copy)),
             ("alt+f5", Some(Pack)),
@@ -657,6 +658,7 @@ mod tests {
             ("escape", Some(DeselectAll)),
             ("ctrl+f", Some(FindFiles)),
             ("ctrl+shift+f", Some(Disconnect)),
+            ("ctrl+shift+n", Some(NewWindow)),
             ("ctrl+a", Some(SelectAll)),
             ("ctrl+q", Some(Quit)),
             ("ctrl+\\", Some(GoRoot)),
@@ -755,7 +757,7 @@ mod tests {
         assert_eq!(map.bar_hint(), "F1 help · Ctrl+Space commands · Backquote terminal · F10 settings");
         assert_eq!(label(&map, "F3"), Some("View"));
         assert_eq!(label(&map, "F7"), Some("MkDir"));
-        assert_eq!(label(&map, "Alt+F4"), Some("Exit"));
+        assert_eq!(label(&map, "Alt+F4"), Some("Close"));
 
         let keys = BTreeMap::from([("F7".to_owned(), "cm_Copy".to_owned()), ("F8".to_owned(), String::new())]);
         let map = Keymap::new(&keys).unwrap();

@@ -48,6 +48,7 @@ mod term_osc;
 mod thumbs;
 mod tool_window;
 mod workspace;
+pub use workspace::main_window_settings;
 #[cfg(test)]
 mod frame_bench;
 mod undo;
@@ -256,6 +257,8 @@ struct Workspace {
     /// Its window (file panels). `main` runs iced as a daemon, so `new`
     /// opens the first; native calls needing an HWND go to this one.
     id: window::Id,
+    /// Its native handle, once known (`Message::WindowReady`).
+    hwnd: Option<isize>,
     window_width: f32,
     window_height: f32,
     last_click: Option<(usize, usize, Instant)>,
@@ -582,6 +585,8 @@ struct RunningJob {
     id: u64,
     title: String,
     done_verb: &'static str,
+    /// The main window it was started in (its sides are meant).
+    window: window::Id,
     /// Side whose selection is cleared when the job succeeds.
     source_side: Option<usize>,
     handle: JobHandle,
@@ -670,6 +675,10 @@ pub enum Message {
     Sort(usize, SortKey),
     Resized(Size),
     CloseRequested,
+    /// A main window exists: its native handle (`workspace::accept_drops`).
+    WindowReady(window::Id, isize),
+    /// Where a main window is (read before quitting).
+    WindowPlaced(window::Id, Option<rc_platform::Placement>),
     /// An event from a window other than the main one (`term_window.rs`).
     Window(window::Id, Box<Message>),
     /// Where a tool window of a kind is (read before it closes; `tool_window.rs`).
@@ -787,83 +796,24 @@ impl App {
         let home = rc_platform::home_dir();
         let left = std::env::current_dir().ok().or_else(|| home.clone());
         let right = home.clone().or_else(|| left.clone());
-        // Nothing is read here: the tabs start empty and their folders are
-        // listed on worker threads (`restore_tabs`), so the window shows at once.
-        let restore = |state: Option<&SideState>, fallback: Option<PathBuf>| {
-            let tabs: Vec<Panel> = state.map(|s| s.tabs.iter().map(TabState::panel).collect()).unwrap_or_default();
-            if tabs.is_empty() {
-                let path = fallback.unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }));
-                Side { tabs: vec![Panel::unlisted(path)], current: 0 }
-            } else {
-                let current = state.map_or(0, |s| s.current).min(tabs.len() - 1);
-                Side { tabs, current }
-            }
-        };
         let (width, height) = session.as_ref().map_or((1280.0, 800.0), |s| (s.width, s.height));
 
-        let ws = Workspace {
-            sides: [
-                restore(session.as_ref().map(|s| &s.left), left),
-                restore(session.as_ref().map(|s| &s.right), right),
+        let ws = Workspace::new(
+            main_window,
+            [
+                workspace::restore_side(session.as_ref().map(|s| &s.left), left),
+                workspace::restore_side(session.as_ref().map(|s| &s.right), right),
             ],
-            active: session.as_ref().map_or(0, |s| if s.hide_left && s.hotlist_tree { 1 } else { s.active.min(1) }),
-            status: None,
-            id: main_window,
-            window_width: width,
-            window_height: height,
-            last_click: None,
-            last_tab_bar_click: None,
-            dialog: None,
-            dialog_focus: None,
-            share_retry: None,
-            tree: hotlist_tree::HotTree::new(
+            session.as_ref().map_or(0, |s| if s.hide_left && s.hotlist_tree { 1 } else { s.active.min(1) }),
+            Size::new(width, height),
+            hotlist_tree::HotTree::new(
                 session.as_ref().is_some_and(|s| s.hotlist_tree),
                 session.as_ref().map_or(session::DEFAULT_TREE_WIDTH, |s| s.tree_width),
                 session.as_ref().is_some_and(|s| s.hide_left),
             ),
-            counts: Vec::new(),
-            comparing: None,
-            branching: None,
-            path_edit: None,
-            rename: None,
-            quick_search: None,
-            filter_edit: None,
-            drag: None,
-            sweep: None,
-            list_h: Default::default(),
-            dropped: Vec::new(),
-            drop_right: false,
-            mouse: Point::ORIGIN,
-            split: session.as_ref().map_or(0.5, |s| s.split).clamp(0.0, 1.0),
-            du_drag: None,
-            split_drag: false,
-            split_click: None,
-            split_ghost: None,
-            column_drag: None,
-            column_click: None,
-            hover: None,
-            wheel_rest: 0.0,
-            modifiers: keyboard::Modifiers::default(),
-            focused: true,
-            leaked_enter: false,
-            thumbs: thumbs::Thumbs::default(),
-            listings: HashMap::new(),
-            git: Default::default(),
-            git_gen: 0,
-            restoring: HashSet::new(),
-            nav: [None, None],
-            screen: None,
-            note_gen: 0,
-            status_gen: 0,
-            focus_new: None,
-            term_drop: None,
-            term_drop_keys: false,
-            term_slide: None,
-            term_drop_drag: false,
-            focus_after_listing: Vec::new(),
-            placement: session.as_ref().and_then(|s| s.window).map(Into::into),
-            quick_view: None,
-        };
+            session.as_ref().map_or(0.5, |s| s.split),
+            session.as_ref().and_then(|s| s.window).map(Into::into),
+        );
         let mut app = Self {
             ws: workspace::Workspaces::new(ws),
             // Filled by `list_drives` on a worker thread.
@@ -941,10 +891,12 @@ impl App {
                 }
             }
         }
-        let tabs = app.restore_tabs();
+        // (Addressed to this window: another may have the focus by the time they come.)
+        let tabs = workspace::routed(main_window, app.restore_tabs());
         // A tab restored on the Network list searches at once.
         let net_shown = (0..2).any(|side| vfs::is_network(&app.panel(side).path));
-        let net = if net_shown { app.start_net_search() } else { Task::none() };
+        let net = if net_shown { workspace::routed(main_window, app.start_net_search()) } else { Task::none() };
+        let others = app.restore_windows(session.as_ref().map_or(&[], |s| &s.windows));
         // Placing the hidden window has to wait until it exists.
         let show = match app.ws.placement {
             Some(p) if hidden_until_placed(&session) => restore_window(main_window, p),
@@ -952,22 +904,21 @@ impl App {
         };
         // Drops of virtual files (a zip opened in Explorer, Outlook
         // attachments): the window's drop target has to exist first.
-        let drops = window::run(main_window, |h| rc_platform::accept_virtual_drops(native_handle(h))).discard();
-        let show = open.discard().chain(drops).chain(show);
+        let show = open.discard().chain(workspace::accept_drops(main_window)).chain(show);
         let check = app.startup_update_check();
         crate::startup::mark("App::new done");
-        (app, Task::batch([show, tabs, list_drives(), check, net]))
+        (app, Task::batch([show, tabs, list_drives(), check, net, others]))
     }
 
     pub fn theme(&self, _window: window::Id) -> Theme {
         theme::theme()
     }
 
-    /// The view of window `window` (`main` runs iced as a daemon): the main
-    /// window, or the detached terminal window.
+    /// The view of window `window` (`main` runs iced as a daemon): a main
+    /// window, a tool window or the detached terminal window.
     pub fn window_view(&self, window: window::Id) -> iced::Element<'_, Message> {
-        if window == self.ws.id {
-            self.view()
+        if let Some(view) = self.main_window_view(window) {
+            view
         } else if self.tool_windows.contains_key(&window) {
             self.tool_window_view(window)
         } else {
@@ -977,7 +928,7 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
-            by_window(self.ws.id, event::listen_with(|event, status, window| match event {
+            in_windows(event::listen_with(|event, status, window| match event {
                 Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, modifiers, text, .. }) => {
                     Some((window, Message::Key(
                         key,
@@ -1008,16 +959,16 @@ impl App {
                 Event::Window(window::Event::FilesHoveredLeft) => Some((window, Message::HoverLeft)),
                 _ => None,
             })),
-            by_window(self.ws.id, window::resize_events().map(|(id, size)| (id, Message::Resized(size)))),
-            by_window(self.ws.id, window::close_requests().map(|id| (id, Message::CloseRequested))),
+            in_windows(window::resize_events().map(|(id, size)| (id, Message::Resized(size)))),
+            in_windows(window::close_requests().map(|id| (id, Message::CloseRequested))),
             watch::drives().map(Message::DrivesChanged),
             watch::virtual_drops().map(Message::VirtualDropped),
         ];
         // Ctrl+wheel zooms images; the zoomed image's scrollable captures the
         // wheel, so listen globally instead of through the body's mouse_area.
         // (Viewers in windows of their own get theirs as `Message::Window`.)
-        if self.any_viewer(viewer::Viewer::is_image) {
-            subs.push(by_window(self.ws.id, event::listen_with(|event, _status, window| match event {
+        if self.any_window(|app| app.any_viewer(viewer::Viewer::is_image)) {
+            subs.push(in_windows(event::listen_with(|event, _status, window| match event {
                 Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                     Some((window, Message::Viewer(viewer::ViewerMsg::ZoomWheel(match delta {
                         mouse::ScrollDelta::Lines { y, .. } => y,
@@ -1033,16 +984,19 @@ impl App {
         // `build_user_interfaces`, then `request_redraw`), so a message per mouse
         // move is costly. Only listen while a drag may be starting or in
         // progress, or the viewer/tree shows a document (mouse selection).
-        if self.ws.drag.is_some()
-            || self.ws.sweep.is_some()
-            || self.ws.split_drag
-            || self.ws.du_drag.is_some()
-            || self.ws.term_drop_drag
-            || self.ws.column_drag.is_some()
-            || self.any_viewer(viewer::Viewer::tracks_mouse)
-            || self.tree_tracks_mouse()
-        {
-            subs.push(by_window(self.ws.id, event::listen_with(|event, _status, window| match event {
+        let tracks_mouse = |app: &App| {
+            let ws = &app.ws;
+            ws.drag.is_some()
+                || ws.sweep.is_some()
+                || ws.split_drag
+                || ws.du_drag.is_some()
+                || ws.term_drop_drag
+                || ws.column_drag.is_some()
+                || app.any_viewer(viewer::Viewer::tracks_mouse)
+                || app.tree_tracks_mouse()
+        };
+        if self.any_window(tracks_mouse) {
+            subs.push(in_windows(event::listen_with(|event, _status, window| match event {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => Some((window, Message::MouseMoved(position))),
                 _ => None,
             })));
@@ -1052,21 +1006,22 @@ impl App {
         // also serves image panning and drags past the body's edges, and
         // iced 0.14's `rich_text` still captures presses on link spans (only
         // those, no longer on plain spans), which would hide them from a `mouse_area`.
-        if self.any_viewer(|v| v.tracks_mouse() || v.md_presses()) {
-            subs.push(by_window(self.ws.id, event::listen_with(|event, _status, window| match event {
+        if self.any_window(|app| app.any_viewer(|v| v.tracks_mouse() || v.md_presses())) {
+            subs.push(in_windows(event::listen_with(|event, _status, window| match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                     Some((window, Message::Viewer(viewer::ViewerMsg::Press)))
                 }
                 _ => None,
             })));
         }
-        // Watch the folders the visible tabs show, to refresh them on change.
-        // (Archives and a server's share list aren't watched.)
-        let mut dirs: Vec<PathBuf> = (0..2)
-            .map(|side| self.panel(side).path.clone())
-            .filter(|p| !vfs::in_archive(p) && !vfs::is_net_listing(p))
-            .collect();
-        dirs.dedup();
+        // Watch the folders the visible tabs of all main windows show, to
+        // refresh them on change. (Archives and a server's share list aren't watched.)
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for path in self.ws.all().flat_map(|w| w.sides.iter().map(|s| &s.tabs[s.current].path)) {
+            if !vfs::in_archive(path) && !vfs::is_net_listing(path) && !dirs.contains(path) {
+                dirs.push(path.clone());
+            }
+        }
         // And the settings folder, to apply `config.toml` edits right away.
         if let Some(config) = crate::config::dir().filter(|d| !dirs.contains(d) && d.is_dir()) {
             dirs.push(config);
@@ -1076,8 +1031,18 @@ impl App {
         subs.extend(self.terms.iter().map(term::TermSession::events));
         // Their shells' folders and programs, for the tabs.
         subs.extend(term::poll_info(&self.terms));
-        subs.extend(self.blink_ticks());
-        subs.extend(self.slide_ticks());
+        let before = self.ws.id;
+        let mut blink = None;
+        for id in self.ws.ids() {
+            self.ws.select(id);
+            blink = blink.or_else(|| self.blink_ticks());
+            // (The drop-down slides in its own window.)
+            subs.extend(self.slide_ticks().map(|sub| {
+                sub.with(id).map(|(id, msg)| Message::Window(id, Box::new(msg)))
+            }));
+        }
+        self.ws.select(before);
+        subs.extend(blink);
         Subscription::batch(subs)
     }
 
@@ -1094,7 +1059,16 @@ impl App {
     // ---- update -----------------------------------------------------------
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let task = self.update_inner(message);
+        let task = match message {
+            // A main window's event, or a message its work sent back.
+            Message::Window(id, msg) if self.ws.has(id) => self.switch_to(id, |app| app.update_inner(*msg)),
+            // A folder changed: every main window shows it again.
+            Message::FsChanged(path) => self.each_window(|app| app.update_inner(Message::FsChanged(path.clone()))),
+            message => {
+                self.ws.select_home();
+                self.update_inner(message)
+            }
+        };
         self.after_update(task)
     }
 
@@ -1651,11 +1625,10 @@ fn list_drives() -> Task<Message> {
     )
 }
 
-/// The messages of `sub`: as they are from window `main`, wrapped in
-/// `Message::Window` from the others. `listen_with` and `map` take only
-/// non-capturing functions, so the id is passed in through `Subscription::with`.
-fn by_window(main: window::Id, sub: Subscription<(window::Id, Message)>) -> Subscription<Message> {
-    sub.with(main).map(|(main, (id, msg))| if id == main { msg } else { Message::Window(id, Box::new(msg)) })
+/// The messages of `sub`, each addressed to the window it came from
+/// (`Message::Window`).
+fn in_windows(sub: Subscription<(window::Id, Message)>) -> Subscription<Message> {
+    sub.map(|(id, msg)| Message::Window(id, Box::new(msg)))
 }
 
 /// Whether `main` creates the window hidden, for [`restore_window`] to move

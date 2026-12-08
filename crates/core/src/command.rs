@@ -161,6 +161,8 @@ commands! {
         /// the cursor file in a new window); several can be open.
         DetachViewer => "cm_DetachViewer", "View the file in a window of its own (moves an open viewer there)",
             "ViewWin";
+        /// Open another main window with its own panels (on this window's folders).
+        NewWindow => "cm_NewWindow", "Open another window with its own panels", "NewWin";
         /// Toggle the other panel's area into a live preview of the cursor entry.
         QuickView => "cm_QuickView", "Quick view: the other panel previews the file under the cursor", "QView";
         Edit => "cm_Edit", "Edit the file in the configured editor", "Edit";
@@ -280,6 +282,8 @@ commands! {
         /// Look for a newer release on GitHub; download and install it.
         CheckForUpdates => "cm_CheckForUpdates",
             "Check for updates: look for a newer release on GitHub, download and install it", "Update";
+        /// Close this main window; closing the last one quits.
+        CloseWindow => "cm_CloseWindow", "Close this window (the last one exits)", "Close";
         Quit => "cm_Exit", "Exit", "Exit";
     }
     mouse_only {

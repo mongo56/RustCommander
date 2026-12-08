@@ -21,7 +21,7 @@
 use super::*;
 use crate::theme::{filled, hspace, sized_space};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, responsive, row, text, Column, Row};
+use iced::widget::{button, column, container, mouse_area, row, text, Column, Row};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Widget};
 use iced::advanced::{renderer, Clipboard, Shell};
@@ -417,7 +417,7 @@ impl DiskUsage {
         NoteState { cursor, pending: self.running.is_some(), note: &mut self.note }
     }
 
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         if let Some(cancel) = self.running.take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -1224,7 +1224,7 @@ impl App {
 
         let list: Element<'a, Message> = match &d.scanned {
             Some(s) => {
-                let list = responsive(move |size| {
+                let list = self.responsive(move |size| {
                     let rows = (size.height / ROW_H).floor().max(1.0) as usize;
                     let len = s.outline.rows.len();
                     let start = visible_start(d.top, d.cursor, rows, len);
@@ -1268,7 +1268,7 @@ impl App {
                 )
                 .padding([3, 10])
                 .style(filled(colors.header));
-                let body = responsive(move |size| {
+                let body = self.responsive(move |size| {
                     let rows = (size.height / ROW_H).floor().max(1.0) as usize;
                     let len = s.ext_order.len();
                     let start = d.ext_top.min(len.saturating_sub(rows));

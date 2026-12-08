@@ -10,7 +10,7 @@ use iced::widget::operation;
 use crate::theme::filled;
 use iced::widget::scrollable::{AbsoluteOffset, RelativeOffset};
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, mouse_area, responsive, row, text, Column, Row};
+use iced::widget::{column, container, mouse_area, row, text, Column, Row};
 use iced::{Alignment, Element, Length};
 
 const LINE: f32 = 40.0;
@@ -251,7 +251,7 @@ impl App {
 
         let query_text = h.query.as_str();
         let hovered = h.hovered;
-        let list = responsive(move |size| {
+        let list = self.responsive(move |size| {
             let wide = size.width >= HIDE_ID_BELOW;
             let stacked = size.width < STACK_BELOW;
             let keys_w = if size.width >= NARROW_KEYS_BELOW { KEYS_W } else { KEYS_W_NARROW };
