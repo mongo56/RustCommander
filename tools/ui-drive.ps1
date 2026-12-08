@@ -22,6 +22,7 @@ public class W4 {
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
   public struct POINT { public int X, Y; }
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
@@ -133,7 +134,10 @@ foreach ($s in $Steps) {
     'shot' {
       [W4]::GetWindowRect($h, [ref]$r) | Out-Null
       $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
-      $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)
+      # PrintWindow (PW_RENDERFULLCONTENT) reads the window itself: CopyFromScreen came back all black
+      # for GPU-drawn windows, and it would also capture whatever covers the window.
+      $g = [System.Drawing.Graphics]::FromImage($bmp); $dc = $g.GetHdc()
+      [W4]::PrintWindow($h, $dc, 2) | Out-Null; $g.ReleaseHdc($dc)
       $bmp.Save((Join-Path $scratch "$arg.png")); $g.Dispose(); $bmp.Dispose()
     }
     'screen' {
