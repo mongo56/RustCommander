@@ -128,6 +128,8 @@ pub struct App {
     drive_labels: HashMap<String, String>,
     /// When each drive's icon was last read again (`refresh_drive_icon`).
     drive_icon_at: HashMap<String, Instant>,
+    /// Quitting starts the app again (`Message::RenderStalled`).
+    restart: bool,
     /// Focused button of the overwrite question (`None` = none yet).
     conflict_focus: Option<usize>,
     /// Favourite folders (Ctrl+D), saved with the session.
@@ -685,6 +687,8 @@ pub enum Message {
     ToolPlaced(&'static str, Option<rc_platform::Placement>),
     /// Quitting, with the window position read just before.
     Quit(Option<rc_platform::Placement>),
+    /// The renderer keeps failing to show frames (`render_watch`).
+    RenderStalled,
     TabSelect(usize, usize),
     TabClose(usize, usize),
     TabNew(usize),
@@ -820,6 +824,7 @@ impl App {
             drives: Vec::new(),
             drive_labels: HashMap::new(),
             drive_icon_at: HashMap::new(),
+            restart: false,
             conflict_focus: None,
             hotlist: session.as_ref().map(|s| s.hotlist.clone()).unwrap_or_default(),
             recent_commands: session
@@ -963,6 +968,7 @@ impl App {
             in_windows(window::close_requests().map(|id| (id, Message::CloseRequested))),
             watch::drives().map(Message::DrivesChanged),
             watch::virtual_drops().map(Message::VirtualDropped),
+            crate::render_watch::stalls().map(|()| Message::RenderStalled),
         ];
         // Ctrl+wheel zooms images; the zoomed image's scrollable captures the
         // wheel, so listen globally instead of through the body's mouse_area.

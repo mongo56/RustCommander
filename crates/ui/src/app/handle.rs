@@ -455,7 +455,25 @@ impl App {
                 self.archive_edits_flush();
                 self.save_session();
                 self.close_terms();
+                if self.restart {
+                    // The session is saved: the new process opens where this one was.
+                    if let Err(e) = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn()) {
+                        crate::error_log::record(&format!("Couldn't start RustCommander again: {e}"));
+                    }
+                }
                 return iced::exit();
+            }
+            Message::RenderStalled => {
+                // The window can't draw an in-app question: ask in a native one.
+                let text = "RustCommander's window has stopped updating: the graphics driver keeps failing to \
+                    show it. This can happen after the displays change (a monitor turned off, a remote \
+                    desktop connection).\n\nRestart RustCommander now? Tabs and folders are kept; copies \
+                    still running and the built-in terminals are stopped.\n\nIf this keeps happening, turn on \
+                    Software rendering in Settings.";
+                if rc_platform::ask_yes_no(self.ws.hwnd.unwrap_or(0), "RustCommander", text) {
+                    self.restart = true;
+                    return self.quit();
+                }
             }
             // Minimising reports a zero size; keep the last real one.
             Message::Resized(size) if size.width > 0.0 && size.height > 0.0 => {

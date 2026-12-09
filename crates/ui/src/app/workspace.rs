@@ -233,6 +233,7 @@ fn global(msg: &Message) -> bool {
             | Message::WindowPlaced(..)
             | Message::VirtualDropped(_)
             | Message::Quit(_)
+            | Message::RenderStalled
     )
 }
 

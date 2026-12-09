@@ -12,6 +12,7 @@ mod icon;
 mod icon_art;
 mod keymap;
 mod press_probe;
+mod render_watch;
 mod ring;
 mod scroll_layer;
 mod scrollbar;
@@ -86,6 +87,10 @@ fn main() -> iced::Result {
         std::process::exit(run_elevated_job());
     }
     startup::init();
+    // Errors (and the renderer's warnings) to errors.log; notices a window that stopped drawing.
+    render_watch::init();
+    #[cfg(debug_assertions)]
+    render_watch::fake_stall_from_env();
     if std::env::args().skip(1).any(|a| a == "--version" || a == "-V") {
         print_version();
         return Ok(());
