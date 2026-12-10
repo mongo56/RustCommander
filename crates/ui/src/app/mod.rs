@@ -95,7 +95,8 @@ const ROW_H: f32 = 22.0;
 const CHROME_H: f32 = 206.0;
 /// Height of the function-key buttons row, which `CHROME_H` includes.
 const FKEYS_H: f32 = 30.0;
-const JOB_ROW_H: f32 = 30.0;
+/// Two text lines (12 + 11 px at iced's 1.3 line height) plus padding.
+const JOB_ROW_H: f32 = 38.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// How far the mouse must move with the button down before a drag starts.
 const DRAG_THRESHOLD: f32 = 6.0;
