@@ -381,6 +381,15 @@ fn has_own_icon(ext: &str) -> bool {
     matches!(ext, "exe" | "ico" | "lnk" | "url" | "cur" | "ani" | "msc" | "appref-ms" | "scr")
 }
 
+/// The path to ask the shell about for an icon cached under [`icon_key`]. All
+/// folders share one key, so the answer must not depend on which one is asked
+/// first: the shell gives a server or a share (the `..` of a share's root)
+/// another icon than a folder, which would then show on every folder.
+#[cfg(windows)]
+fn icon_path(path: &Path, is_dir: bool) -> &Path {
+    if is_dir && path.parent().is_some() { Path::new("folder") } else { path }
+}
+
 /// The system's small icon for a file or folder.
 pub fn file_icon(path: &Path, is_dir: bool) -> Option<Icon> {
     #[cfg(windows)]
@@ -396,7 +405,7 @@ pub fn file_icon(path: &Path, is_dir: bool) -> Option<Icon> {
             // that can take seconds, and icons are read while drawing.
             has_own_icon(&ext) && !is_network_path(path)
         };
-        win::file_icon(path, is_dir, !per_file)
+        win::file_icon(icon_path(path, is_dir), is_dir, !per_file)
     }
     #[cfg(not(windows))]
     {
@@ -468,7 +477,7 @@ pub fn large_icon(path: &Path, is_dir: bool) -> Option<Icon> {
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
         let per_file = if is_dir { path.parent().is_none() } else { has_own_icon(&ext) };
-        thumb_win::large_icon(path, is_dir, !per_file || !path.exists())
+        thumb_win::large_icon(icon_path(path, is_dir), is_dir, !per_file || !path.exists())
     }
     #[cfg(not(windows))]
     {
@@ -711,6 +720,30 @@ pub fn restore_placement(window: isize, placement: &Placement) {
 #[cfg(test)]
 mod tests {
     use super::is_run_with_powershell;
+
+    /// Folders share one cached icon: a server (the `..` of a share's root)
+    /// asked first must not put its computer icon on all of them.
+    #[cfg(windows)]
+    #[test]
+    fn folders_with_one_key_get_one_icon() {
+        use super::{file_icon, icon_key, large_icon};
+        use std::path::Path;
+        // As on the app's threads; without it the shell's image list crashes
+        // when another test's thread ends COM meanwhile.
+        unsafe {
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let folder = Path::new(r"C:\some\folder");
+        let small = file_icon(folder, true).expect("small folder icon").rgba;
+        let large = large_icon(folder, true).expect("large folder icon").rgba;
+        for p in [r"\\server", r"\\server\share\folder", "net:"] {
+            let p = Path::new(p);
+            assert_eq!(icon_key(p, true), icon_key(folder, true), "{}", p.display());
+            assert!(file_icon(p, true).expect("small icon").rgba == small, "{}", p.display());
+            assert!(large_icon(p, true).expect("large icon").rgba == large, "{}", p.display());
+        }
+    }
 
     #[cfg(windows)]
     #[test]
